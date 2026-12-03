@@ -1,0 +1,21 @@
+{
+  "name": "ping-mvp-cloudflare",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.1",
+    "cf": "^1.0.0-rc.4",
+    "vite": "^7.2.2"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  }
+}
