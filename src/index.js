@@ -9,7 +9,9 @@ const DEFAULT = Object.freeze({
   pageTitle: "Make room for a good conversation.",
   pageIntro: "An opportunity, an idea, or just something interesting. Let’s make time for it.",
   zone: "Asia/Kolkata",
-  days: [0, 1, 2, 3, 4],
+  // JavaScript's Sunday-first weekday numbering: 0=Sun … 6=Sat.
+  // The UI uses the same order so availability cannot silently shift by a day.
+  days: [1, 2, 3, 4, 5],
   start: "09:00",
   end: "19:00",
   before: 0,

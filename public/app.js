@@ -890,7 +890,8 @@ async function dashboard() {
     ]) fields[key] = field(grid, title, ["start", "end"].includes(key) ? "time" : "number", settings[key]);
     const days = el("div", undefined, "days");
     const checks = [];
-    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].forEach((name, index) => {
+    // Keep this Sunday-first: the Worker uses Date#getUTCDay() numbering.
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].forEach((name, index) => {
       const label = el("label", name);
       const check = el("input");
       check.type = "checkbox";
@@ -918,7 +919,7 @@ async function dashboard() {
     }, "primary"), error);
     content.append(box);
 
-    const blocks = panel("Busy time", "Manual holds are added on top of your connected calendar.");
+    const blocks = panel("Away / busy time", "Block sleep, travel, holidays, or any other time you do not want offered. These holds are added on top of your connected calendar.");
     const start = field(blocks, "From", "datetime-local");
     const end = field(blocks, "Until", "datetime-local");
     const label = field(blocks, "Private label", "text", "Busy");
@@ -945,6 +946,22 @@ async function dashboard() {
   function drawSettings() {
     heading("SETTINGS", "Your account, your data.", "One Google account at a time. You can switch it whenever you need.");
     const profile = panel("Public booking page", "Set the name and introduction guests will see.");
+    const bookingLink = field(profile, "Your public booking link", "url", new URL("/", location.origin).href);
+    bookingLink.readOnly = true;
+    bookingLink.setAttribute("aria-describedby", "booking-link-help");
+    const linkActions = el("div", undefined, "row");
+    const linkStatus = el("span", "Put this link in your email signature or outreach CTA.", "fine-print");
+    linkStatus.id = "booking-link-help";
+    linkActions.append(btn("Copy booking link", async () => {
+      try {
+        await navigator.clipboard.writeText(bookingLink.value);
+        linkStatus.textContent = "Booking link copied.";
+      } catch {
+        bookingLink.select();
+        linkStatus.textContent = "Select and copy the link above.";
+      }
+    }, "secondary compact"), linkStatus);
+    profile.append(linkActions);
     const hostName = field(profile, "Your name", "text", data.settings.hostName);
     hostName.maxLength = 100;
     const pageTitle = field(profile, "Headline", "text", data.settings.pageTitle);
