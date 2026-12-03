@@ -312,8 +312,8 @@ export async function sendTrackedEmail(request, env, body) {
     .bind(recipientHash).first();
   if (suppressed) fail(409, "This address is on your do-not-contact list.");
   const url = new URL(request.url);
-  if (url.protocol !== "https:" && url.hostname !== "127.0.0.1" && url.hostname !== "localhost") {
-    fail(400, "Tracked email requires a secure connection.");
+  if (url.protocol !== "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) {
+    fail(400, "Send from your public HTTPS PING address so recipients can open tracking and unsubscribe links.");
   }
 
   const id = randomId();

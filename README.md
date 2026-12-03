@@ -21,15 +21,29 @@ PING cannot add open tracking to old messages. It does not access a guest's Goog
 
 Requirements: Node.js 22.18 or newer.
 
-    npm install
-    cp .dev.vars.example .dev.vars
+    npm ci
+    npm start
+
+Open **http://127.0.0.1:8787/admin**. Keep the terminal open while using PING. On macOS you can also double-click `Start PING.command` in this folder. Opening `public/index.html` directly will not run the app.
+
+The first start creates a random admin password and encryption key in the ignored `.dev.vars` file, with owner-only file permissions, and applies every local database migration. Later starts preserve the same secrets and data. No Cloudflare account is needed for this local workspace.
+
+On macOS, copy your local sign-in password with:
+
+    npm run password -- --copy
+
+On other systems, `npm run password` displays it in your own terminal. Keep it private. Your local data is in `.cloudflare/state`; back up that folder together with `.dev.vars` to preserve access to encrypted contacts and drafts.
+
+Run checks separately:
+
     npm test
     npm run build
-    npm run dev
 
 The test suite runs with Node's built-in runner and SQLite; it does not need a Cloudflare account or real Google credentials. Google and Turnstile requests are mocked. The local development server is for local use only. Do not bind it to a public address.
 
-To connect a local Google account, create a Google OAuth client as described below and add the client ID, client secret, and a random 32-byte hex key to the ignored .dev.vars file. Configure the local callback URL printed by the app setup. Never commit .dev.vars.
+To connect a local Google account, create a Google OAuth client as described below and add `PING_GOOGLE_CLIENT_ID` and `PING_GOOGLE_CLIENT_SECRET` to the ignored `.dev.vars` file, then restart PING. Register `http://127.0.0.1:8787/api/google/callback` as its redirect URI. The setup already generated your encryption key; preserve that key. Never commit `.dev.vars`.
+
+The local workspace supports contacts, follow-up dates, saved drafts, and private writing review. Sending tracked emails and sharing booking links require the public HTTPS Cloudflare deployment below; recipients cannot reach links on your computer's loopback address.
 
 ## Host your own PING on Cloudflare
 

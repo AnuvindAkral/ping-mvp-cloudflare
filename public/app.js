@@ -1,3 +1,5 @@
+import { reviewEmail } from "./email-review.js";
+
 const app = document.querySelector("#app");
 
 const el = (tag, text, cls) => {
@@ -340,8 +342,8 @@ async function dashboard() {
   add(main, topbar, content);
   app.append(shell);
 
-  const views = ["Overview", "Emails", "Meetings", "Availability", "Settings"];
-  let view = "Overview";
+  const views = ["Overview", "People", "Drafts", "Emails", "Meetings", "Availability", "Settings"];
+  let view = views.find((item) => item.toLowerCase() === location.hash.slice(1)) || "Overview";
   let importCursor = "";
   let selectedEmail = "";
   let bannerText = new URLSearchParams(location.search).get("google") || "";
@@ -424,6 +426,7 @@ async function dashboard() {
   }
 
   function draw() {
+    history.replaceState(null, "", "/admin#" + view.toLowerCase());
     content.replaceChildren();
     topbar.replaceChildren();
     const mobile = el("div", undefined, "mobile-nav-label");
@@ -460,6 +463,8 @@ async function dashboard() {
       content.append(banner);
     }
     if (view === "Overview") drawOverview();
+    else if (view === "People") drawPeople();
+    else if (view === "Drafts") drawDrafts();
     else if (view === "Emails" && selectedEmail) return;
     else if (view === "Emails") drawEmails();
     else if (view === "Meetings") drawMeetings();
@@ -479,7 +484,13 @@ async function dashboard() {
   }
 
   function drawOverview() {
-    heading("YOUR WORKSPACE", "Outreach, kept in view.", "Email activity and meetings from your connected account.");
+    heading("YOUR WORKSPACE", "Pick up the conversation.", "People to follow up with, messages in progress, and replies worth reading.",
+      [btn("Write an email", () => compose(), "primary compact"), btn("Add a person", () => editContact(), "secondary compact")]);
+    const due = (data.contacts || []).filter((p) => p.status === "active" && p.followUpAt && p.followUpAt <= Date.now() / 1000);
+    const followups = panel("Follow up", due.length ? due.length + " due" : "Nothing overdue");
+    if (due.length) due.sort((a, b) => a.followUpAt - b.followUpAt).forEach((person) => followups.append(contactRow(person)));
+    else followups.append(el("p", "Set a follow-up date on a person to keep the next step here. PING never sends a follow-up automatically.", "muted"));
+    content.append(followups);
     const sent = data.emails || [];
     const upcoming = (data.bookings || []).filter((b) => b.status === "booked" && b.start >= Date.now() / 1000);
     const metrics = el("div", undefined, "metric-grid");
@@ -536,6 +547,10 @@ async function dashboard() {
     const state = emailState(email);
     info.append(el("span", "To " + (email.to || "—")), el("span", fmt(email.sentAt)), pill(state[0], state[1]));
     box.append(info, el("pre", email.body || "Message body is unavailable.", "email-body"));
+    box.append(btn("Track this person", () => editContact({ email: singleRecipient(email.to) }), "secondary"));
+    const review = panel("Writing notes", "Patterns to consider next time; these are not an AI detection score.");
+    renderWritingReview(review, { subject: email.subject || "", body: email.body || "" });
+    content.append(review);
     box.append(el("p", email.source === "ping"
       ? "Open tracking is an estimate based on an image load."
       : "Imported from Gmail. PING cannot measure opens for this older message.", "fine-print"));
@@ -551,7 +566,19 @@ async function dashboard() {
       const warning = el("div", "A send needs checking. Look in Gmail Sent before trying again.", "notice-banner");
       box.append(warning);
     }
-    if (data.emails.length) data.emails.forEach((m) => box.append(emailRow(m)));
+    if (data.emails.length) {
+      const search = field(box, "Search recipient or subject", "search");
+      const rows = el("div");
+      const drawRows = () => {
+        const query = search.value.toLowerCase();
+        const matches = data.emails.filter((m) => (m.to + " " + m.subject).toLowerCase().includes(query));
+        rows.replaceChildren(...matches.map(emailRow));
+        if (!matches.length) rows.append(el("p", "No messages match your search.", "muted"));
+      };
+      search.oninput = drawRows;
+      box.append(rows);
+      drawRows();
+    }
     else box.append(el("p", data.google.connected ? "Import your Sent history or write your first message." : "Connect Google to begin.", "muted"));
     content.append(box);
   }
@@ -585,46 +612,239 @@ async function dashboard() {
     } catch (problem) { bannerText = problem.message; draw(); }
   }
 
-  function compose() {
-    if (!data.google.connected) { view = "Settings"; draw(); return; }
+  function singleRecipient(value = "") {
+    const text = String(value).trim();
+    if (text.includes(",")) return "";
+    const address = text.match(/<([^<>\s]+@[^<>\s]+)>$/)?.[1] || text;
+    return /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/.test(address) ? address : "";
+  }
+
+  function contactRow(person) {
+    const row = el("article", undefined, "person-row");
+    const copy = el("div", undefined, "person-copy");
+    copy.append(el("strong", person.name || person.email), el("span", [person.company, person.email].filter(Boolean).join(" · "), "muted"));
+    if (person.context) copy.append(el("p", person.context, "person-context"));
+    const actions = el("div", undefined, "row");
+    if (person.followUpAt && person.status === "active") actions.append(pill("Follow up " + fmt(person.followUpAt), person.followUpAt <= Date.now() / 1000 ? "warm" : ""));
+    actions.append(pill({ active: "In progress", replied: "Replied", closed: "Closed" }[person.status] || "In progress"),
+      btn("Write", () => compose({ to: person.email }), "secondary compact"),
+      btn("Details", () => editContact(person), "text-button"));
+    row.append(copy, actions);
+    return row;
+  }
+
+  function drawPeople() {
+    heading("PEOPLE", "Remember the person.", "Keep the context, the next step, and the people you want to stay in touch with.",
+      [btn("Add a person", () => editContact(), "primary compact")]);
+    const box = panel("Your contacts", (data.contacts || []).length + " saved");
+    const controls = el("div", undefined, "form-grid");
+    const search = field(controls, "Search name, company, or email", "search");
+    const stage = select(controls, "Show", [["all", "Everyone"], ["due", "Follow-ups due"], ["active", "In progress"], ["replied", "Replied"], ["closed", "Closed"]]);
+    const rows = el("div");
+    const render = () => {
+      const query = search.value.trim().toLowerCase();
+      const contacts = (data.contacts || []).filter((p) => [p.name, p.email, p.company, p.context].join(" ").toLowerCase().includes(query))
+        .filter((p) => stage.value === "all" || (stage.value === "due" ? p.status === "active" && p.followUpAt && p.followUpAt <= Date.now() / 1000 : p.status === stage.value));
+      rows.replaceChildren(...contacts.map(contactRow));
+      if (!contacts.length) rows.append(el("p", "No people in this view. Add someone, or change the filters.", "empty-state muted"));
+    };
+    search.oninput = render;
+    stage.onchange = render;
+    box.append(controls, rows);
+    render();
+    content.append(box);
+  }
+
+  function editContact(person = {}) {
     const dialog = el("dialog", undefined, "composer");
     const form = el("form", undefined, "compose-form");
-    form.append(el("p", "NEW MESSAGE", "eyebrow"), el("h2", "Write to one person"));
-    const to = field(form, "Recipient", "email");
+    const title = el("h2", person.id ? "Keep the context" : "Add a person");
+    title.id = "contact-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    form.append(title);
+    const name = field(form, "Name", "text", person.name || "");
+    name.maxLength = 100;
+    const email = field(form, "Email", "email", person.email || "");
+    email.required = true;
+    const company = field(form, "Company or team", "text", person.company || "");
+    company.maxLength = 120;
+    const context = field(form, "Context and next step", "textarea", person.context || "");
+    context.maxLength = 2000;
+    context.placeholder = "Where you met, what you discussed, or why you’re reaching out.";
+    const status = select(form, "Status", [["active", "In progress"], ["replied", "Replied"], ["closed", "Closed"]]);
+    status.value = person.status || "active";
+    const due = field(form, "Follow up on (your local time)", "datetime-local");
+    if (person.followUpAt) {
+      const date = new Date(person.followUpAt * 1000);
+      due.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    const history = (data.emails || []).filter((m) => singleRecipient(m.to).toLowerCase() === (person.email || "").toLowerCase());
+    if (person.id) {
+      form.append(el("p", "Recent outreach · from the latest 100 imported messages", "fine-print"));
+      history.slice(0, 5).forEach((m) => form.append(el("p", fmt(m.sentAt) + " — " + m.subject + (m.repliedAt ? " · replied" : ""), "history-line")));
+      if (!history.length) form.append(el("p", "No recent imported messages for this address.", "fine-print"));
+    }
+    const message = el("p", "", "error");
+    message.setAttribute("role", "status");
+    const actions = el("div", undefined, "row end");
+    const save = btn("Save person", async () => {
+      if (!form.reportValidity()) return;
+      save.disabled = true;
+      try {
+        const result = await api("/api/admin/contacts", { ...(person.id ? { id: person.id } : {}), name: name.value, email: email.value, company: company.value,
+          context: context.value, status: status.value, followUpAt: due.value ? Math.floor(new Date(due.value).getTime() / 1000) : null });
+        dialog.close();
+        bannerText = result.existing ? "This person is already saved. Open Details to update their notes." : "Person saved.";
+        await refresh();
+      } catch (problem) { message.textContent = problem.message; }
+      finally { save.disabled = false; }
+    }, "primary");
+    form.onsubmit = (event) => { event.preventDefault(); save.click(); };
+    if (person.id) actions.append(btn("Delete", async () => {
+      if (!confirm("Delete this person's saved details? Sent emails in Gmail are unaffected.")) return;
+      try {
+        await api("/api/admin/contacts/delete", { id: person.id });
+        dialog.close();
+        await refresh();
+      } catch (problem) { message.textContent = problem.message; }
+    }, "text-button"));
+    actions.append(btn("Close", () => dialog.close(), "secondary"), save);
+    form.append(el("p", "Follow-ups stay on your dashboard. You choose when to write or send.", "fine-print"), message, actions);
+    dialog.append(form);
+    document.body.append(dialog);
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    dialog.showModal();
+    name.focus();
+  }
+
+  function drawDrafts() {
+    heading("DRAFTS", "Give the next email a little care.", "Save a thought, check the wording, and return when you’re ready.", [btn("Write an email", () => compose(), "primary compact")]);
+    const box = panel("Saved drafts", (data.drafts || []).length + " saved");
+    if (!(data.drafts || []).length) box.append(el("p", "Drafts work before you connect Google. Start writing and choose Save draft.", "empty-state muted"));
+    for (const draft of data.drafts || []) {
+      const row = btn("", () => compose(draft), "email-row");
+      const copy = el("div", undefined, "email-copy");
+      copy.append(el("strong", draft.subject || "Untitled draft"), el("span", draft.to || "Recipient to be added"), el("p", draft.body.slice(0, 140), "muted"));
+      row.append(copy, el("time", fmt(draft.updatedAt), "fine-print"));
+      box.append(row);
+    }
+    content.append(box);
+  }
+
+  function renderWritingReview(target, values, applySuggestion) {
+    const result = reviewEmail(values);
+    target.append(el("p", result.wordCount + " words · " + result.readingSeconds + " sec read", "fine-print"));
+    if (!result.findings.length) target.append(el("p", values.body.trim() ? "No common wording issues found. Check the facts and make the opening specific to this person." : "Start writing to check length, clarity, and common filler phrases.", "muted"));
+    for (const finding of result.findings) {
+      const item = el("article", undefined, "writing-note");
+      item.append(el("strong", finding.title), el("p", finding.detail));
+      if (finding.excerpt) item.append(el("q", finding.excerpt));
+      if (applySuggestion && finding.excerpt && typeof finding.replacement === "string") item.append(btn("Use suggestion", () => applySuggestion(finding), "text-button"));
+      target.append(item);
+    }
+  }
+
+  function compose(seed = {}) {
+    const dialog = el("dialog", undefined, "composer");
+    const form = el("form", undefined, "compose-form");
+    form.onsubmit = (event) => event.preventDefault();
+    const title = el("h2", "Write to one person");
+    title.id = "compose-title";
+    dialog.setAttribute("aria-labelledby", title.id);
+    form.append(el("p", "YOUR NEXT CONVERSATION", "eyebrow"), title);
+    const to = field(form, "Recipient", "email", seed.to || "");
     to.autocomplete = "email";
     to.required = true;
-    const subject = field(form, "Subject", "text");
+    const subject = field(form, "Subject", "text", seed.subject || "");
     subject.maxLength = 220;
     subject.required = true;
-    const body = field(form, "Message", "textarea");
+    const body = field(form, "Message", "textarea", seed.body || "");
     body.maxLength = 12000;
     body.required = true;
     body.rows = 9;
+    const review = el("details", undefined, "writing-review");
+    review.append(el("summary", "Writing check"));
+    const notes = el("div");
+    review.append(notes, el("p", "Checked on this device. Pattern suggestions, not a prediction of replies or an AI detection score.", "fine-print"));
+    const updateReview = () => {
+      notes.replaceChildren();
+      renderWritingReview(notes, { subject: subject.value, body: body.value }, (finding) => {
+        const input = finding.field === "subject" ? subject : body;
+        if (!input.value.includes(finding.excerpt)) return;
+        input.value = input.value.replace(finding.excerpt, finding.replacement);
+        updateReview();
+      });
+    };
+    subject.oninput = updateReview;
+    body.oninput = updateReview;
+    updateReview();
+    form.append(review);
+    if (!data.google.connected) form.append(el("p", "Save and review your draft now. Connect Google in Settings when you’re ready to send.", "notice"));
     form.append(el("p", "PING adds an open-estimate image and an unsubscribe link. Gmail sends the message.", "fine-print"));
     const error = el("p", "", "error");
+    error.setAttribute("role", "status");
+    let draftId = seed.id || "";
+    const values = () => ({ to: to.value, subject: subject.value, body: body.value });
+    let saved = JSON.stringify(values());
+    let busy = false;
+    let uncertain = false;
+    const close = () => { if (!busy && (saved === JSON.stringify(values()) || confirm("Close without saving your changes?"))) dialog.close(); };
+    dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
     const actions = el("div", undefined, "row end");
-    actions.append(btn("Cancel", () => dialog.close(), "secondary"),
-      btn("Send message", async () => {
+    const save = btn("Save draft", async () => {
+      if (busy) return;
+      busy = true;
+      save.disabled = true;
+      send.disabled = true;
+      try {
+        const result = await api("/api/admin/drafts", { ...values(), ...(draftId ? { id: draftId } : {}) });
+        draftId = result.draft.id;
+        saved = JSON.stringify(values());
+        error.textContent = "Draft saved.";
+        await refresh();
+      } catch (problem) { error.textContent = problem.message; }
+      finally { busy = false; save.disabled = false; send.disabled = !data.google.connected || uncertain; }
+    }, "secondary");
+    const send = btn("Send message", async () => {
+        if (busy || uncertain || !data.google.connected || !form.reportValidity()) return;
+        busy = true;
+        send.disabled = true;
+        save.disabled = true;
         error.textContent = "";
         try {
-          const result = await api("/api/admin/emails", { to: to.value, subject: subject.value, body: body.value });
+          const result = await api("/api/admin/emails", values());
+          let note = "";
+          try {
+            await api("/api/admin/contacts", { email: to.value, name: "", status: "active" });
+            if (draftId) await api("/api/admin/drafts/delete", { id: draftId });
+          } catch { note = " The email was sent; saved people or drafts may need refreshing."; }
           dialog.close();
           selectedEmail = "";
           view = "Emails";
-          bannerText = "Message sent to " + result.to + ".";
+          bannerText = "Message sent to " + result.to + "." + note;
           await refresh();
         } catch (problem) {
           error.textContent = problem.message;
-          if (problem.status >= 500) {
+          if (!problem.status || problem.status >= 500) {
+            uncertain = true;
+            error.textContent += " Check Gmail Sent before trying again. This window will not repeat the send.";
             try { await refresh(); } catch {}
           }
-        }
-      }, "primary"));
+        } finally { busy = false; save.disabled = false; send.disabled = !data.google.connected || uncertain; }
+      }, "primary");
+    send.disabled = !data.google.connected;
+    actions.append(btn("Close", close, "text-button"), save, send);
+    if (draftId) form.append(btn("Delete saved draft", async () => {
+      if (busy || !confirm("Delete this saved draft?")) return;
+      busy = true;
+      try { await api("/api/admin/drafts/delete", { id: draftId }); dialog.close(); await refresh(); }
+      catch (problem) { error.textContent = problem.message; }
+      finally { busy = false; }
+    }, "text-button"));
     form.append(error, actions);
     dialog.append(form);
     document.body.append(dialog);
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
-    dialog.addEventListener("click", (event) => { if (event.target === dialog) dialog.close(); });
     dialog.showModal();
     to.focus();
   }

@@ -10,6 +10,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0002_outreach.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0003_sync_cursor.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0004_workspace.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "google-test-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);

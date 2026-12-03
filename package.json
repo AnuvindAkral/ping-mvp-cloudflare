@@ -2,6 +2,9 @@
   "name": "ping-mvp-cloudflare",
   "type": "module",
   "scripts": {
+    "start": "node scripts/local-start.mjs",
+    "setup:local": "node scripts/local-setup.mjs",
+    "password": "node scripts/local-password.mjs",
     "dev": "cf dev",
     "build": "cf build",
     "deploy": "cf deploy",

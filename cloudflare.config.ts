@@ -16,7 +16,7 @@ export default defineConfig(({ mode }) => ({
     observability: { enabled: false },
     env: {
       APP_ENV: bindings.text(mode === "development" ? "development" : "production"),
-      DB: bindings.d1({ name: "ping-mvp" }),
+      DB: bindings.d1({ name: "ping-mvp", id: mode === "development" ? "00000000-0000-4000-8000-000000000001" : undefined }),
       ASSETS: bindings.assets(),
       PING_ADMIN_PASSWORD: bindings.secret(),
       PING_TURNSTILE_SITE_KEY: bindings.secret(),
