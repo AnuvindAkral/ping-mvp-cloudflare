@@ -228,6 +228,10 @@ async function publicPage() {
 
     const name = field(body, "Your name", "text");
     const email = field(body, "Email", "email");
+    name.required = true;
+    name.autocomplete = "name";
+    email.required = true;
+    email.autocomplete = "email";
     const notes = field(body, "What should we talk about?", "textarea");
     const challengeState = el("p", "Complete the spam check before sending.", "muted");
     body.append(challengeState);
@@ -242,6 +246,8 @@ async function publicPage() {
       error.textContent = "";
       submit.disabled = true;
       try {
+        if (!name.value.trim() || !email.value.trim()) throw new Error("Enter your name and email address to reserve a meeting.");
+        if (!email.validity.valid) throw new Error("Enter a valid email address.");
         const payload = { name: name.value, email: email.value, notes: notes.value, turnstileToken: challengeToken };
         if (!challengeToken) throw new Error("Complete the spam check first.");
         if (kind === "message") {

@@ -98,7 +98,9 @@ export async function listCalendarEvents(env, days = 14) {
 function bookingEventBody(booking, zone, createMeet = false) {
   const body = {
     summary: "Meeting with " + String(booking.name || "Guest").slice(0, 80),
-    description: "Scheduled through PING.",
+    description: booking.manageUrl
+      ? "Thank you for booking a meeting with me. This invitation contains the event details; accept it to add the meeting to your calendar.\n\nReschedule or cancel: " + booking.manageUrl
+      : "Scheduled through PING.",
     start: { dateTime: new Date(booking.start * 1000).toISOString(), timeZone: zone },
     end: { dateTime: new Date(booking.end * 1000).toISOString(), timeZone: zone },
     attendees: [{ email: booking.email, displayName: String(booking.name || "").slice(0, 100) }],

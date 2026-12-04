@@ -537,11 +537,13 @@ async function book(request, env, body) {
     midnight, nextMidnight, settings.limit,
   ).run();
   if (Number(result.meta?.changes || 0) !== 1) fail(409, "That slot is no longer available. Choose another.");
-  const calendar = await syncBookingCalendarEvent(env, { id, start, end, kind, channel, name, email }, settings.zone);
+  const manageUrl = new URL("/manage", request.url);
+  manageUrl.hash = encodeURIComponent(id) + ":" + encodeURIComponent(token);
+  const calendar = await syncBookingCalendarEvent(env, { id, start, end, kind, channel, name, email, manageUrl: manageUrl.toString() }, settings.zone);
   return json({ id, token, start, end, kind, channel, status: "booked", calendarSync: calendar.status, meetLink: calendar.meetLink || "" });
 }
 
-async function reschedule(env, body) {
+async function reschedule(request, env, body) {
   const start = body.start;
   if (!Number.isSafeInteger(start)) fail(400, "Invalid time.");
   const row = await authorizeBooking(env.DB, body.id, body.token);
@@ -573,7 +575,9 @@ async function reschedule(env, body) {
     row.id, midnight, nextMidnight, settings.limit,
   ).run();
   if (Number(result.meta?.changes || 0) !== 1) fail(409, "That slot is no longer available.");
-  const calendar = await updateBookingCalendarEvent(env, { ...row, start, end }, settings.zone);
+  const manageUrl = new URL("/manage", request.url);
+  manageUrl.hash = encodeURIComponent(row.id) + ":" + encodeURIComponent(body.token);
+  const calendar = await updateBookingCalendarEvent(env, { ...row, start, end, manageUrl: manageUrl.toString() }, settings.zone);
   return { id: row.id, start, end, kind: row.kind, channel: row.channel, status: "booked", calendarSync: calendar.status, meetLink: calendar.meetLink || "" };
 }
 
@@ -830,7 +834,7 @@ async function routeApi(request, env, url, context) {
     const slots = await slotsForDay(env.DB, day, row.kind, now, row.id, { settings, raw }, busy);
     return json({ slots });
   }
-  if (path === "/api/reschedule") return json(await reschedule(env, body));
+  if (path === "/api/reschedule") return json(await reschedule(request, env, body));
   if (path === "/api/cancel") {
     const row = await authorizeBooking(env.DB, body.id, body.token);
     await env.DB.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ? AND token_hash = ?")

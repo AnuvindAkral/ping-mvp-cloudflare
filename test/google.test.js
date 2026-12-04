@@ -379,9 +379,11 @@ test("Calendar: free/busy hides a busy time, encrypts cache, and reuses it brief
 test("Calendar cancellation: failed deletion remains retryable and a missing event is treated as removed", async () => {
   await seedGoogle();
   let deletes = 0;
+  let calendarInvite;
   googleHandler = async (url, init = {}) => {
     if (url.pathname.endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
     if (url.pathname.endsWith("/calendars/primary/events") && init.method === "POST") {
+      calendarInvite = { url, body: JSON.parse(init.body) };
       return Response.json({ id: "event-for-test", hangoutLink: "https://meet.google.com/test" });
     }
     if (url.pathname.endsWith("/calendars/primary/events/event-for-test") && init.method === "DELETE") {
@@ -399,6 +401,12 @@ test("Calendar cancellation: failed deletion remains retryable and a missing eve
   });
   assert.equal(inserted.response.status, 200);
   assert.equal(inserted.body.calendarSync, "synced");
+  assert.equal(calendarInvite.body.attendees[0].email, "guest@example.org");
+  assert.equal(calendarInvite.body.conferenceData.createRequest.conferenceSolutionKey.type, "hangoutsMeet");
+  assert.match(calendarInvite.body.description, /Thank you for booking a meeting with me/);
+  assert.match(calendarInvite.body.description, /Reschedule or cancel: https:\/\/ping\.test\/manage#/);
+  assert.equal(calendarInvite.url.searchParams.get("sendUpdates"), "all");
+  assert.equal(calendarInvite.url.searchParams.get("conferenceDataVersion"), "1");
   const booking = db.sqlite.prepare("SELECT calendar_event_id FROM bookings WHERE id=?").get(inserted.body.id);
   assert.equal(booking.calendar_event_id, "event-for-test");
   const cancel = await post("/api/cancel", { id: inserted.body.id, token: inserted.body.token });
