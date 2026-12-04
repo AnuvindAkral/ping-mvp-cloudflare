@@ -132,6 +132,15 @@ test("notice: first availability respects the minimum notice", async () => {
   assert.ok(slots[0] >= fixedNow + 1800);
 });
 
+test("booking accepts normal capitalization, apostrophes, and Unicode names", async () => {
+  const slot = (await availableSlots())[0];
+  const booking = await reserve(slot, { name: "O'Neill – Zoë", email: "Casey.Example@example.org" });
+  assert.equal(booking.response.status, 200);
+  const stored = db.sqlite.prepare("SELECT name, email FROM bookings WHERE id = ?").get(booking.body.id);
+  assert.equal(stored.name, "O'Neill – Zoë");
+  assert.equal(stored.email, "Casey.Example@example.org");
+});
+
 test("buffer: consecutive meetings include the recovery gap", async () => {
   const slots = await availableSlots();
   assert.equal((await reserve(slots[0])).response.status, 200);
@@ -254,6 +263,18 @@ test("reschedule: changing a booking is atomic and releases its old time", async
   assert.equal(moved.response.status, 200);
   assert.ok((await availableSlots()).includes(slot));
   assert.ok(!(await availableSlots()).includes(next));
+});
+
+test("reschedule: a stale second change cannot overwrite a newer time", async () => {
+  const slots = await availableSlots();
+  const booking = await reserve(slots[0]);
+  const changes = await Promise.all([
+    post("/api/reschedule", { id: booking.body.id, token: booking.body.token, start: slots[0] + 7200 }),
+    post("/api/reschedule", { id: booking.body.id, token: booking.body.token, start: slots[0] + 10800 }),
+  ]);
+  assert.deepEqual(changes.map((change) => change.response.status).sort(), [200, 409]);
+  const managed = await post("/api/manage", { id: booking.body.id, token: booking.body.token });
+  assert.ok([slots[0] + 7200, slots[0] + 10800].includes(managed.body.start));
 });
 
 test("reschedule conflict: failure preserves the existing reservation", async () => {
@@ -403,6 +424,28 @@ test("response headers: API responses are private, non-cacheable, and deny frami
   assert.equal(response.headers.get("Referrer-Policy"), "no-referrer");
   assert.equal(response.headers.get("Access-Control-Allow-Origin"), null);
   assert.match(response.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
+});
+
+test("site discovery: sitemap and robots use the active hostname and hide private paths", async () => {
+  const robotsResponse = await worker.fetch(request("/robots.txt"), env);
+  const robots = await robotsResponse.text();
+  assert.equal(robotsResponse.status, 200);
+  assert.match(robotsResponse.headers.get("Content-Type"), /text\/plain/);
+  assert.match(robots, /Disallow: \/admin/);
+  assert.match(robots, /Sitemap: https:\/\/ping\.test\/sitemap\.xml/);
+  const sitemapResponse = await worker.fetch(request("/sitemap.xml"), env);
+  const sitemap = await sitemapResponse.text();
+  assert.equal(sitemapResponse.status, 200);
+  assert.match(sitemapResponse.headers.get("Content-Type"), /application\/xml/);
+  assert.match(sitemap, /<loc>https:\/\/ping\.test\/<\/loc>/);
+  assert.match(sitemapResponse.headers.get("Cache-Control"), /max-age=3600/);
+});
+
+test("health check confirms the Worker can reach D1 without exposing data", async () => {
+  const response = await worker.fetch(request("/healthz"), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  assert.match(response.headers.get("Cache-Control"), /no-store/);
 });
 
 test("database: guest capabilities are stored only as SHA-256 hashes", async () => {

@@ -433,7 +433,7 @@ function unsubscribeHtml(token, complete = false) {
   const form = complete ? "" : "<form method=\"post\" action=\"/unsubscribe/" + token + "\"><button type=\"submit\">Unsubscribe</button></form>";
   return new Response(
     "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>"
-      + title + "</title><style>body{font:16px/1.55 system-ui,sans-serif;background:#f5f7f4;color:#14221b;margin:0;display:grid;min-height:100vh;place-items:center}main{background:#fff;border:1px solid #dce4dc;border-radius:16px;padding:32px;max-width:420px;margin:20px}button{padding:12px 18px;background:#1d4f39;color:#fff;border:0;border-radius:8px;font:inherit;cursor:pointer}</style><main><h1>"
+      + title + "</title><link rel=\"stylesheet\" href=\"/unsubscribe.css\"><main><h1>"
       + title + "</h1><p>" + copy + "</p>" + form + "</main></html>",
     {
       status: 200,
@@ -443,7 +443,7 @@ function unsubscribeHtml(token, complete = false) {
         "Referrer-Policy": "no-referrer",
         "X-Content-Type-Options": "nosniff",
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
       },
     },
   );

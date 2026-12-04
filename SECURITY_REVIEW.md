@@ -1,46 +1,44 @@
-# PING security review
+# PING security and launch review
 
-**Status:** Preliminary source review only; the requested full security audit is incomplete. No confirmed exploit was established by the preliminary review, but this is not a security clearance or a claim that the live service cannot be hacked. The app is deployed on Cloudflare and its unauthenticated admin dashboard route returned an authentication error. Production Google OAuth authorization remains pending.
+**Status: Incomplete.** This is a source review and account-configuration check, not a security clearance. No confirmed unauthorized data access was established. A prior-source booking race has been fixed locally but not tested or deployed. The current Cloudflare account has two-factor authentication disabled. Production Worker secret binding names were checked without reading values; all six required bindings are present.
 
-## Scope and method
+## Scope
 
-Reviewed `src/`, `public/`, D1 migrations, Cloudflare configuration, package manifests, tests, and setup documentation. The review focused on public and admin API boundaries, guest booking capabilities, OAuth/PKCE, Gmail and Calendar data handling, browser rendering, SQL, request limits, secrets, and deployment configuration.
+Reviewed the Worker/API, login and OAuth, D1 queries and migrations, Gmail/Calendar calls, email tracking and unsubscribe, browser rendering, Cloudflare configuration, static site metadata, tests and setup notes. The review was source-first. No attack traffic was sent to the live service, and no production database rows or secrets were read.
 
-The security checklist included authentication, authorization/IDOR, SQL injection, XSS, CSRF, CORS, OAuth state binding, secret handling, data exposure, and resource-abuse paths. It was based on the [Claude-BugHunter](https://github.com/elementalsouls/Claude-BugHunter) security classes and [Alibaba OpenCode Review](https://github.com/alibaba/open-code-review) delegated review rules. OpenCode Review's CLI selected source files and resolved its review rules; the host model performed the source analysis. Its separate native LLM scan mode was not used.
+The app is a single-owner Worker with D1. It does not implement GraphQL, SAML, Microsoft/Apple login, app-level 2FA, checkout/payments, file uploads, WebSockets, templates that execute code, XML parsing, or multi-tenant row-level security. Those examples do not currently identify reachable PING attack surfaces.
 
-No live endpoints, Cloudflare control-plane operations, Gmail/Calendar APIs, production accounts, or attack traffic were used for this review.
+## Controls visible in source
 
-## Controls verified in source
+- Admin API routes require a signed session tied to an unexpired D1 session row. The cookie is `Secure`, `HttpOnly`, `SameSite=Strict`, host-only, and expires after 12 hours. Mutating POSTs require the exact request origin.
+- Guest management links use random 256-bit bearer tokens; D1 stores their SHA-256 hashes. Public booking and message forms require Turnstile, and the Worker enforces body-size and field bounds.
+- SQL uses prepared statements and bound values. Browser content from contacts, bookings and email is rendered with DOM text APIs, not `innerHTML`.
+- OAuth state is hashed, short-lived, one-use and tied to the initiating session; PKCE uses S256. Google tokens, Gmail summaries and Calendar busy ranges are AES-GCM encrypted. Provider responses are size-bounded.
+- Open tracking stores only a token hash and the first estimated image-open time; it does not store visitor IP or user-agent. Unsubscribe GET is read-only; opt-out POST records a keyed recipient hash.
+- Request limits and Turnstile fail closed when bindings/configuration are missing. Cloudflare rate-limit bindings are approximate per-location controls, not a strict global request ceiling.
+- Worker request logs are disabled. This avoids retaining URL parameters that can contain OAuth codes/state or email tracking and unsubscribe bearer tokens. Keep them disabled unless logs are configured to redact those values.
 
-| Area | Result |
-| --- | --- |
-| Admin access | Admin routes require a 32+ character Cloudflare secret, a random HMAC-signed session, and a live D1 session row. The cookie is `Secure`, `HttpOnly`, host-only, `SameSite=Strict`, and expires after 12 hours. Logout revokes the current session. |
-| Guest booking access | Booking management uses a random 256-bit bearer token; D1 stores only its SHA-256 hash. Guest endpoints return booking time and type, not names, email, notes, or token hashes. Slot collision checks run again in conditional D1 writes. |
-| CSRF and CORS | POST API requests require an exact same-origin `Origin`. No permissive CORS headers are returned. |
-| OAuth and credentials | OAuth state is random, hashed in D1, one-time, short-lived, and tied to the initiating admin session. PKCE uses S256. Google tokens, the PKCE verifier, Gmail summaries, and Calendar busy ranges are encrypted with AES-GCM. Browser responses do not contain provider tokens. |
-| API and database input | JSON bodies are streamed and capped at 16 KiB. Request fields are validated, and SQL values use bound parameters. Error responses omit stack traces and exception text. |
-| Browser output | Dynamic user and mail text is rendered through DOM `textContent`; app code has no `innerHTML`, `document.write`, or `eval`. Static assets and API responses use a restrictive CSP and framing protection. |
-| Abuse controls | Booking and message submission fail closed when Turnstile is missing or invalid. Production rejects Turnstile's demo keys. All read, write, authentication, admin, and email request limiters are declared in `cloudflare.config.ts`; the Worker now also fails closed if a limiter binding is missing. |
-| Provider response handling | Google JSON responses are streamed with a 2 MiB cap, Turnstile responses with a 16 KiB cap, and Gmail MIME traversal is bounded to 128 parts and 24 levels. Oversized or malformed bodies fail without returning provider content. |
-| Email opt-out | Tracking stores only a hash of the random token and does not store visitor IP or user-agent. HEAD requests do not record opens. Unsubscribe GET is read-only; POST records a keyed recipient hash. Do-not-contact records and previously issued opt-out links remain usable after account changes or disconnect. |
-| Cloudflare storage | Booking/contact fields are available only through the admin-protected Worker APIs. Cloudflare documents D1 encryption at rest and TLS in transit. PING additionally encrypts Google tokens, mail summaries, and Calendar busy ranges. Booking and visitor-message fields are not application-encrypted inside D1. |
+## Findings and changes in this working copy
 
-## Checks run
+1. **Stale concurrent reschedule could overwrite a newer choice.** The update checked the booking token and availability but did not assert the original start time still matched the row read earlier. A second in-flight reschedule with the same valid guest link could therefore replace the first result. The conditional update now includes the expected original start time, so only the first write can succeed. The regression test passes in the owner's latest run.
+2. **The website was missing launch basics.** Added a custom 404 page, favicon, terms page, hostname-specific `robots.txt` and `sitemap.xml`, and a compressed 1200 × 630 social preview image. The SEO hostname and image URL in `public/index.html` must be changed when self-hosters deploy under another hostname.
+3. **Visitor analytics had not been set up.** A Cloudflare Web Analytics site was created for the current Worker hostname. The source now asks before loading its performance beacon and offers a privacy choice in the footer. Analytics records page-load performance only; it does not measure time on page, individual email opens, or booking conversion events. A confirmed booking is already saved in the owner's booking data. The new code has not been deployed, so the live page is not yet sending analytics.
+4. **No simple health endpoint existed.** Added `/healthz`, which performs a bounded `SELECT 1` and returns no application data, plus a passing regression test. It has not yet been deployed.
+5. **The style policy allowed inline CSS.** Removed inline CSS from the unsubscribe page, moved its small presentation rules into a same-origin stylesheet, and removed `style-src 'unsafe-inline'` from the Worker, static asset, and unsubscribe response policies. The resulting policies allow same-origin styles only where needed. The owner’s latest production build succeeded; browser rendering has not been checked.
 
-- Earlier workspace run: **71 tests passed** and the build passed before this review's final outreach changes. Current verification must be recorded in the run-specific report, because those earlier results do not cover later edits.
-- Gitleaks: **no leaks found** in the project scan.
-- `npm audit --audit-level=high`: **passed**, with 0 reported vulnerabilities.
-- OpenCode Review: delegated file selection and rule resolution completed for Worker, OAuth, mail, Calendar, browser, configuration, migrations, and tests. No native scan was run through an external model provider.
+## Account and data risks still open
 
-## Remaining validation and hardening
+- Cloudflare API inspection showed two-factor authentication disabled for the signed-in user and account enforcement disabled. Turn on 2FA in the Cloudflare account before relying on it to protect Worker secrets and D1. I did not change account security settings.
+- The production Worker has the six required secret binding names (`PING_ADMIN_PASSWORD`, Turnstile site and secret keys, Google client ID and secret, and the data encryption key). Only binding names were inspected; values were not fetched or printed. This confirms presence, not correctness or successful OAuth/Turnstile operation.
+- Booking names, email addresses, notes and visitor messages are ordinary D1 values, not app-encrypted. Restrict Cloudflare account access and avoid putting sensitive details in booking notes.
+- D1 Time Travel provides up to seven days of point-in-time recovery on the Workers Free plan for supported production storage. The current database storage version and retention were not checked. The PING encryption key is separate; back it up securely or encrypted records may become unreadable after a key loss.
+- Native Worker rate limiting is approximate and resets by Cloudflare location. It reduces abuse but does not guarantee a strict global DDoS or quota ceiling. Cloudflare's network-level protections and account settings were not audited.
+- A user-facing choice is now in place for Web Analytics. Cloudflare describes its beacon as using timing metrics and not personal data or cross-site tracking. Each clone must create its own Web Analytics site and replace the public beacon identifier in `public/app.js`; that identifier is intended to be public and is not an API credential.
+- Search Console verification, external uptime alerts, domain email SPF/DKIM, account-level backups/restore readiness, Google production OAuth verification, and current Worker/D1 binding values require owner-side setup or verification. The repository cannot prove those account settings.
+- There is no checkout or payment path. PING sends one reviewed message per action; it is not an automated bulk campaign sender. Email opens are estimates and do not show reading duration or what a recipient viewed.
 
-- Production D1 migrations and Worker deployment completed. The Cloudflare dashboard settings, binding values, Turnstile hostname/action, TLS behavior, secret rotation, and observability configuration still need owner-side verification; code and deployment success do not prove these are configured as intended.
-- No public browser session, live Google OAuth, Gmail send, Calendar invitation, or production-D1 test was performed. Google classifies Gmail read access as restricted; each self-hosted owner needs their own OAuth project and may need Google's verification and security assessment before broad distribution. See the setup notes in `README.md`.
-- Booking names, email addresses, notes, and visitor messages are stored as ordinary D1 values. Cloudflare's D1 encryption protects provider storage, while app-level encryption is currently applied only to Google tokens, mail summaries, and Calendar busy ranges. Restrict Cloudflare account access and avoid sensitive visitor notes.
-- Google API response bounds reduce malformed or unusually large provider data exposure. Full Gmail message bodies are fetched on demand and returned to the authenticated owner over HTTPS; PING does not persist those bodies in D1.
-- Cloudflare's Worker rate limiting is an abuse control rather than a global, exact quota. Check current [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [D1 limits and pricing](https://developers.cloudflare.com/d1/platform/limits/) before opening a public instance.
-- No complete OS sandbox with explicit CPU, memory, process, file-size, disk, and wall-clock caps was available for this pass. The local tests and build completed, but they are ordinary workspace checks rather than isolated penetration-test evidence. No live service or Python development server was started.
+## Validation status
 
-No source-grounded exploit was confirmed in this pass. That result applies only to the reviewed source and test fixtures; it does not establish that deployed secrets, account permissions, or runtime settings are correct.
+The owner’s latest local run reports 76 tests passed, zero failed, followed by a successful Cloudflare production build. This verifies the tested working copy as reported in the attached terminal output; browser end-to-end checks, independent review, formal coverage ledger and report validators remain incomplete. This environment’s OS-enforced sandbox still cannot start (`sandbox_apply: Operation not permitted`), and Docker’s daemon is unavailable. `git diff --check` passes here. The working-copy changes have not been pushed or deployed. No conclusion here proves that the deployed service cannot be hacked or that there are no data leaks.
 
-See the dated run report under `/Users/anuvindmac/Documents/DIY Setup/security-reviews/` for current scope, blockers, and findings. The full audit could not meet its required OS-isolated execution controls, so target-controlled test/build execution was not used as security evidence.
+The source review is recorded in this file. Re-run the tests, build, rendered browser checks and account review after the changes are executed in the required isolated environment.

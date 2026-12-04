@@ -2,6 +2,7 @@ import { reviewEmail } from "./email-review.js";
 import { templates, parseContacts, personalize } from "./outreach-templates.js";
 
 const app = document.querySelector("#app");
+const ANALYTICS_TOKEN = "a471c31d04a049ee810c325b3b4826f8";
 
 const el = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -123,52 +124,41 @@ function showTopError(message) {
 async function publicPage() {
   const info = await api("/api/info");
   const hostName = info.hostName || "PING host";
+  setupAnalyticsChoices();
   document.title = hostName + " · PING";
   document.body.classList.add("guest-app");
-  const headerTag = document.querySelector(".tag");
-  if (headerTag) headerTag.textContent = "A little space for a good conversation.";
   app.replaceChildren();
   const layout = el("div", undefined, "layout guest-layout");
   const intro = el("section", undefined, "guest-story");
   const form = el("section", undefined, "panel booking-card");
   add(app, layout);
   add(layout, intro, form);
-  const art = el("img");
-  art.src = "/meeting-nook.webp";
-  art.alt = "Two inviting chairs beside a small table, ready for a conversation.";
-  art.width = 1536;
-  art.height = 1024;
-  art.fetchPriority = "high";
-  art.decoding = "async";
   const storyCopy = el("div", undefined, "guest-story-copy");
   add(storyCopy,
-    el("p", "LET’S MAKE TIME", "guest-kicker"),
     el("p", hostName, "guest-host"),
-    el("h1", info.pageTitle || "Make room for a good conversation."),
-    el("p", info.pageIntro || "Choose a time that works for you. I’ll send the calendar details by email."),
+    el("h1", info.pageTitle || "Choose a time to meet."),
+    el("p", info.pageIntro || "Pick an opening that suits you. Your calendar invitation will arrive by email."),
   );
-  const personalNote = el("div", undefined, "host-note");
-  personalNote.append(el("span", "PING", "host-note-mark"), el("p", "Choose a time that suits you. The invite and meeting details will arrive by email.", "fine-print"));
-  add(intro, art, storyCopy, personalNote);
+  add(intro, storyCopy);
 
-  let kind = "work";
+  let kind = null;
   let chosen = null;
   let requestNumber = 0;
   let activeWidget = null;
   let challengeToken = "";
   const choices = el("div", undefined, "choices");
   const top = el("div", undefined, "booking-topline");
-  top.append(el("span", "MEETING WITH " + hostName.toUpperCase(), "guest-kicker"), el("span", "No account needed", "quiet-label"));
+  top.append(el("span", "No account needed", "quiet-label"));
   const progress = el("ol", undefined, "booking-progress");
   progress.setAttribute("aria-label", "Booking progress");
   ["Conversation", "A time", "Your details"].forEach((label, index) => {
     const item = el("li", undefined, index === 0 ? "current" : "");
-    item.append(el("span", String(index + 1), "progress-number"), el("span", label));
+    item.append(el("span", label));
     progress.append(item);
   });
   const stepOne = el("section", undefined, "booking-step step-one");
-  add(stepOne, el("p", "01 / START HERE", "step-kicker"), el("h2", "What would you like to talk about?"), choices);
-  const messageInstead = btn("Rather send a note?", () => pick("message"), "text-button note-instead");
+  add(stepOne, el("h2", "What would you like to talk about?"), choices);
+  const messageInstead = btn("Send a note instead", () => pick("message"), "text-button note-instead");
   const body = el("div", undefined, "booking-body");
   add(form, top, progress, stepOne, messageInstead, body);
   const updateProgress = (active) => {
@@ -199,13 +189,17 @@ async function publicPage() {
   for (const [type, [title, minutes]] of Object.entries(info.types)) {
     const choice = btn("", () => pick(type), "meeting-type");
     choice.dataset.kind = type;
-    choice.append(el("span", title, "meeting-type-title"), el("small", `${minutes} minutes · one to one`));
+    choice.append(el("span", title, "meeting-type-title"), el("small", `${minutes} min`));
     choices.append(choice);
   }
 
   async function draw() {
     body.replaceChildren();
     const formKind = kind;
+    if (!kind) {
+      updateProgress(0);
+      return;
+    }
     let channel = null;
     let day = null;
     let slotList = null;
@@ -216,8 +210,8 @@ async function publicPage() {
     if (kind !== "message") {
       updateProgress(chosen ? 2 : 1);
       const timeStep = el("section", undefined, "booking-step time-step");
-      add(timeStep, el("p", "02 / PICK A TIME", "step-kicker"), el("h2", "Find a time that works."),
-        el("p", `Times adjust to your time zone automatically. The host’s calendar is checked before a slot appears.`, "muted"));
+      add(timeStep, el("h2", "Choose a time"),
+        el("p", "Times are shown in your local time. Availability is checked against the host’s calendar.", "muted"));
       body.append(timeStep);
       const formats = el("fieldset", undefined, "format-picker");
       formats.append(el("legend", "How should you meet?"));
@@ -257,7 +251,7 @@ async function publicPage() {
       const currentKind = kind;
       api(`/api/suggested?${new URLSearchParams({ kind })}`).then((result) => {
         if (!suggested.isConnected || kind !== currentKind) return;
-        suggested.replaceChildren(el("p", "SOONEST OPENINGS", "step-kicker"));
+        suggested.replaceChildren(el("p", "Suggested times", "suggested-label"));
         for (const item of result.suggested) {
           const date = new Date(item.start * 1000);
           const quick = btn("", () => { day.value = item.day; load(item.start); }, "quick-time");
@@ -267,16 +261,16 @@ async function publicPage() {
         }
       }).catch(() => {});
       const visitorZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      dateBlock.append(el("p", `Your time zone: ${visitorZone}`, "timezone-note"));
+      dateBlock.append(el("p", `Times shown in ${visitorZone}`, "timezone-note"));
       const timesBlock = el("div", undefined, "times-block");
       dateSlot.append(timesBlock);
-      timesBlock.append(el("p", "AVAILABLE TIMES", "step-kicker"));
+      timesBlock.append(el("p", "Available times", "times-label"));
       slotList = el("div", undefined, "slots guest-slots");
       const moreSlots = el("details", undefined, "more-slots");
       const moreSummary = el("summary");
       const moreList = el("div", undefined, "slots guest-slots more-times");
       moreSlots.append(moreSummary, moreList);
-      selection = el("p", "Choose a time to continue.", "selection-note");
+      selection = el("p", "Choose an opening to continue.", "selection-note");
       selection.setAttribute("aria-live", "polite");
       add(timesBlock, slotList, moreSlots, selection);
       body.append(dateSlot);
@@ -288,7 +282,7 @@ async function publicPage() {
         moreList.replaceChildren();
         moreSlots.hidden = true;
         moreSlots.open = false;
-        selection.textContent = "Choose a time to continue.";
+        selection.textContent = "Choose an opening to continue.";
         try {
           const result = await api(`/api/slots?${new URLSearchParams({ day: day.value, kind })}`);
           if (currentRequest !== requestNumber || !slotList.isConnected) return;
@@ -336,8 +330,7 @@ async function publicPage() {
     }
 
     details.hidden = kind !== "message";
-    add(details, el("p", kind === "message" ? "YOUR NOTE" : "03 / ALMOST THERE", "step-kicker"),
-      el("h2", kind === "message" ? "Leave a note." : "Who should I expect?"),
+    add(details, el("h2", kind === "message" ? "Leave a note for " + hostName + "." : "A couple of details"),
       kind === "message" ? el("p", "A name and email is all the host needs to reply.", "muted") : el("p", "Just the basics. Your details stay private to the host.", "muted"));
     if (kind === "message") details.append(btn("Book a meeting instead", () => pick("work"), "text-button note-instead"));
     const detailsFields = el("div", undefined, "details-fields");
@@ -388,7 +381,7 @@ async function publicPage() {
           await api("/api/message", payload);
           if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
           activeWidget = null;
-          body.replaceChildren(el("div", "NOTE SENT", "step-kicker"), el("h2", "Thanks for reaching out."), el("p", "Your note is with " + hostName + "."));
+          body.replaceChildren(el("h2", "Thanks for your note."), el("p", hostName + " has it and can reply to your email."));
           return;
         }
         if (!chosen) throw new Error("Choose an available time first.");
@@ -396,7 +389,6 @@ async function publicPage() {
         if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
         activeWidget = null;
         body.replaceChildren(
-          el("div", "YOU’RE BOOKED", "step-kicker"),
           el("h2", "You’re booked."),
           el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`, "confirmed-time"),
           el("p", booking.calendarSync === "synced" ? "The invitation is on its way to your inbox." : booking.calendarSync === "failed" ? "Your time is held, but the host’s calendar needs an update. Please contact the host." : "Your time is held. The host will follow up with the calendar invitation.", "confirmation-note"),
@@ -429,6 +421,49 @@ async function publicPage() {
       el("p", "Your information is used only to arrange this conversation. Booking protection by Cloudflare.", "fine-print consent-note"));
   }
   pick(kind);
+}
+
+function setupAnalyticsChoices() {
+  const control = document.querySelector("#privacy-choices");
+  let banner;
+  const preference = () => {
+    try { return localStorage.getItem("ping-analytics-choice") || ""; }
+    catch { return ""; }
+  };
+  const loadAnalytics = () => {
+    if (preference() !== "yes" || document.querySelector("script[data-ping-analytics]")) return;
+    const script = document.createElement("script");
+    script.src = "https://static.cloudflareinsights.com/beacon.min.js";
+    script.async = true;
+    script.dataset.pingAnalytics = "true";
+    script.dataset.cfBeacon = JSON.stringify({ token: ANALYTICS_TOKEN });
+    document.head.append(script);
+  };
+  const close = () => { banner?.remove(); banner = null; };
+  const choose = (value) => {
+    try { localStorage.setItem("ping-analytics-choice", value); }
+    catch { /* If preferences cannot be saved, keep analytics off. */ }
+    close();
+    loadAnalytics();
+  };
+  const open = () => {
+    if (banner?.isConnected) return;
+    banner = el("section", undefined, "analytics-choice");
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-label", "Privacy choices");
+    const copy = el("div", undefined, "analytics-choice-copy");
+    copy.append(el("strong", "Page statistics"), el("p", "Allow basic page performance stats? Cloudflare measures page loads only. It does not use personal data or follow you across sites.", "fine-print"));
+    const actions = el("div", undefined, "analytics-choice-actions");
+    actions.append(btn("Allow stats", () => choose("yes"), "primary compact"), btn("No thanks", () => choose("no"), "secondary compact"));
+    banner.append(copy, actions);
+    document.body.append(banner);
+  };
+  if (control) {
+    control.hidden = false;
+    control.onclick = open;
+  }
+  if (preference() === "yes") loadAnalytics();
+  else if (!preference()) open();
 }
 
 async function adminPage() {
@@ -1343,7 +1378,7 @@ async function managePage(cancelResult = "") {
   app.replaceChildren();
   const panel = el("section", undefined, "panel manage-card");
   app.append(panel);
-  add(panel, el("p", "YOUR CONVERSATION", "guest-kicker"), el("h1", actionStatus === "rescheduled" ? "You’re all set." : "Need another time?"));
+  add(panel, el("h1", actionStatus === "rescheduled" ? "Your new time is set." : "Change your meeting."));
   if (booking.status !== "booked") {
     panel.append(el("p", "This reservation has been cancelled.", "manage-time"));
     if (cancelResult === "failed") panel.append(el("p", "The host’s calendar could not be updated. Please contact the host.", "confirmation-note"));

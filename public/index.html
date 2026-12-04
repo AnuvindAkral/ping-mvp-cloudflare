@@ -4,9 +4,20 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
-    <meta name="theme-color" content="#f5f3ef">
-    <meta name="description" content="Find a time for a good conversation.">
-    <title>A good conversation starts here · PING</title>
+    <meta name="theme-color" content="#f4f7f8">
+    <meta name="description" content="Choose a time to meet. See local availability, then receive a calendar invitation by email.">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="PING">
+    <meta property="og:title" content="Choose a time to meet · PING">
+    <meta property="og:description" content="See local availability and receive a calendar invitation by email.">
+    <meta property="og:url" content="https://ping-mvp.anuvindakral.workers.dev/">
+    <meta property="og:image" content="https://ping-mvp.anuvindakral.workers.dev/og-preview.webp">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="A precise calendar grid with one available time highlighted in orange.">
+    <meta name="twitter:card" content="summary_large_image">
+    <title>Choose a time to meet · PING</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/style.css">
     <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
     <script src="/app.js" type="module"></script>
@@ -14,9 +25,8 @@
   <body>
     <header>
       <a href="/" class="logo">ping<span>.</span></a>
-      <span class="tag">A little space for a good conversation.</span>
     </header>
     <main id="app"><p>Loading…</p></main>
-    <footer><span>A thoughtful little booking page. No analytics.</span><a href="/privacy">Privacy</a></footer>
+    <footer><nav aria-label="Site information"><button id="privacy-choices" class="privacy-choice-link" type="button" hidden>Privacy choices</button><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav></footer>
   </body>
 </html>

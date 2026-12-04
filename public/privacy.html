@@ -5,17 +5,19 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <meta name="robots" content="noindex,follow">
+    <meta name="theme-color" content="#f4f7f8">
     <title>Privacy · PING</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="/style.css">
   </head>
-  <body>
+  <body class="guest-app">
     <header>
       <a href="/" class="logo">ping<span>.</span></a>
       <a href="/">Back to booking</a>
     </header>
     <main>
       <section class="panel privacy-panel">
-        <p class="eyebrow">PRIVACY</p>
+        <p class="eyebrow">Privacy</p>
         <h1>What this PING page stores.</h1>
         <p>This is a self-hosted PING page. The person who runs this instance controls the booking, messages, Google connection, and Cloudflare database. Send a note through the booking page if you have a question about this instance.</p>
 
@@ -29,17 +31,17 @@
         <p>Messages sent through PING include an open-tracking image. A request for that image may be recorded as an estimated open. Email apps can block, cache, or prefetch images, so the estimate may be missing or inaccurate. Imported email history is not open-tracked.</p>
 
         <h2>Service providers</h2>
-        <p>Cloudflare hosts this page, protects public forms with Turnstile, and stores the host’s database. Google processes the host’s Gmail and Calendar requests when the host connects a Google account. PING does not use an analytics service.</p>
+        <p>Cloudflare hosts this page, protects public forms with Turnstile, and stores the host’s database. Google processes the host’s Gmail and Calendar requests when the host connects a Google account. If you allow it in Privacy choices, Cloudflare Web Analytics receives page-load performance measurements. Cloudflare says this service does not use personal data or track visitors across sites. Analytics stays off unless you opt in; you can change your choice from the page footer.</p>
 
         <h2>Retention and deletion</h2>
         <p>The host controls how long bookings and messages remain in this instance. To request removal, send the host a note through the booking page. The host can delete the database or remove individual records. A message sent through PING also includes an unsubscribe link; confirming it adds the address to the host’s do-not-contact list.</p>
 
         <h2>Cookies and request data</h2>
-        <p>The private host dashboard uses an essential sign-in cookie. PING does not save your IP address or browser details in its application database. Cloudflare may process technical request information to provide hosting and Turnstile protection.</p>
+        <p>The private host dashboard uses an essential sign-in cookie. The public page stores your analytics choice in this browser’s local storage; it does not use an analytics cookie. PING does not save your IP address or browser details in its application database. Cloudflare may process technical request information to provide hosting and Turnstile protection.</p>
 
         <p class="fine-print">Each PING host should review and adapt this notice for their own use, contact details, and applicable requirements.</p>
       </section>
     </main>
-    <footer><a href="/">Back to booking</a><span>Hosted by the PING owner</span></footer>
+    <footer><a href="/">Back to booking</a><nav aria-label="Site information"><a href="/#privacy-choices">Privacy choices</a><a href="/terms">Terms</a></nav></footer>
   </body>
 </html>

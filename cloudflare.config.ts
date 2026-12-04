@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => ({
     triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
     assets: {
       htmlHandling: "none",
-      notFoundHandling: "none",
+      notFoundHandling: "404-page",
       runWorkerFirst: ["/api/*"],
     },
     observability: { enabled: false },

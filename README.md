@@ -100,6 +100,10 @@ This app uses Workers for the pages and API, D1 for private data, Turnstile for 
 
 Before sharing the booking page, open Settings and replace the default host name, headline, and introduction. The public privacy notice is at /privacy on the same Worker hostname; add that URL to the Google consent-screen privacy policy field.
 
+The guest page includes a custom 404 page, favicon, robots.txt, sitemap.xml, and an Open Graph social preview image. Its `og:url` and `og:image` in `public/index.html` use this repository's current Worker address; update them if you deploy to another hostname. `robots.txt` and `sitemap.xml` are generated from the request hostname.
+
+Cloudflare Web Analytics is available on the free plan. The current deployment has a Web Analytics site configured for its Worker hostname. The guest page asks visitors before loading its page-performance beacon; Cloudflare describes the beacon as collecting timing metrics and not tracking visitors across sites or using personal data. Each self-hosted deployment should create its own Web Analytics site and replace `ANALYTICS_TOKEN` in `public/app.js` with that site's public beacon token. It is a public site identifier, not an API credential. The dashboard records bookings as the booking conversion; the performance beacon does not track time on the page or email opens.
+
 ## Google OAuth and Gmail scope
 
 PING asks for Gmail read access to import Sent history and detect thread replies, Gmail send access for one-to-one messages, and Calendar free/busy plus primary-calendar event access. The message body is fetched only when the owner opens a message. The app requests offline access so scheduled sync can run without an open browser.
@@ -118,7 +122,8 @@ If an OAuth project stays in Testing, Google refresh tokens for these mail and c
 - Google access tokens, message summaries, and calendar busy windows are encrypted in D1. Keep PING_DATA_ENCRYPTION_KEY private and backed up separately.
 - Never commit .dev.vars, Cloudflare secrets, personal email, or a local database. The repository ignores development secrets and SQLite files.
 - To erase an installation's data, delete its D1 database from Cloudflare. Disconnecting Google clears synced mail and calendar cache but keeps bookings, do-not-contact entries, and existing unsubscribe links so recipients can still opt out.
-- Back up the database and encryption key securely before changing Cloudflare accounts. No automatic export or recovery workflow is included.
+- D1 Time Travel automatically keeps point-in-time history for up to seven days on the Workers Free plan when the database uses the supported production storage subsystem. This is separate from the PING encryption key: store that key in a secure password manager and make a protected backup. A database restore does not restore a lost key. Verify your database's current storage version and retention from Cloudflare before relying on recovery.
+- The Cloudflare Workers dashboard provides request and error metrics. Worker invocation logs stay disabled in this build because URLs can contain one-time OAuth parameters and email-tracking bearer tokens; do not enable raw request logging without confirming those values are redacted. A separate uptime alert and Google Search Console property still require owner-side setup and hostname verification.
 
 ## Security review
 

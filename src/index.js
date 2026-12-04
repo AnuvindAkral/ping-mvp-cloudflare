@@ -8,8 +8,8 @@ import { completeExperiment, createExperiment, listExperiments } from "./experim
 
 const DEFAULT = Object.freeze({
   hostName: "PING host",
-  pageTitle: "Make room for a good conversation.",
-  pageIntro: "An opportunity, an idea, or just something interesting. Let’s make time for it.",
+  pageTitle: "Choose a time to meet.",
+  pageIntro: "Pick an opening that suits you. Your calendar invitation will arrive by email.",
   zone: "Asia/Kolkata",
   // JavaScript's Sunday-first weekday numbering: 0=Sun … 6=Sat.
   // The UI uses the same order so availability cannot silently shift by a day.
@@ -65,7 +65,7 @@ function json(data, status = 200, extraHeaders = {}) {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
-    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'",
     ...extraHeaders,
   });
   return new Response(JSON.stringify(data), { status, headers });
@@ -564,13 +564,13 @@ async function reschedule(request, env, body) {
   const gap = Math.max(settings.before, settings.after) * 60;
   const result = await env.DB.prepare(`
     UPDATE bookings SET start = ?, end = ?
-    WHERE id = ? AND token_hash = ? AND status = 'booked' AND start > ?
+    WHERE id = ? AND token_hash = ? AND status = 'booked' AND start > ? AND start = ?
       AND EXISTS (SELECT 1 FROM settings WHERE id = 1 AND value = ?)
       AND NOT EXISTS (SELECT 1 FROM bookings WHERE status = 'booked' AND id != ? AND ? < end + ? AND ? > start - ?)
       AND NOT EXISTS (SELECT 1 FROM blocks WHERE ? < end + ? AND ? > start - ?)
       AND (SELECT COUNT(*) FROM bookings WHERE status = 'booked' AND id != ? AND start >= ? AND start < ?) < ?
   `).bind(
-    start, end, row.id, row.token_hash, now, raw,
+    start, end, row.id, row.token_hash, now, row.start, raw,
     row.id, start, gap, end, gap,
     start, gap, end, gap,
     row.id, midnight, nextMidnight, settings.limit,
@@ -853,7 +853,9 @@ async function routeApi(request, env, url, context) {
 }
 
 async function asset(request, env, path) {
-  const destination = ["/", "/admin", "/manage"].includes(path) ? "/index.html" : path === "/privacy" ? "/privacy.html" : path;
+  const destination = ["/", "/admin", "/manage"].includes(path)
+    ? "/index.html"
+    : path === "/privacy" ? "/privacy.html" : path === "/terms" ? "/terms.html" : path;
   if (!env.ASSETS?.fetch) return json({ error: "Not found." }, 404);
   const assetUrl = new URL(destination, request.url);
   const assetRequest = new Request(assetUrl, { method: request.method, headers: request.headers });
@@ -866,15 +868,47 @@ async function asset(request, env, path) {
   headers.set("Cross-Origin-Resource-Policy", "same-origin");
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
-  headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
-  if (["/", "/admin", "/manage", "/privacy", "/index.html", "/privacy.html"].includes(path)) headers.set("Cache-Control", "no-store, max-age=0");
+  headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
+  if (["/", "/admin", "/manage", "/privacy", "/terms", "/index.html", "/privacy.html", "/terms.html"].includes(path)) headers.set("Cache-Control", "no-store, max-age=0");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+function xmlEscape(value) {
+  return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]);
+}
+
+function discoveryFile(path, request) {
+  const origin = new URL(request.url).origin;
+  const headers = {
+    "Cache-Control": "public, max-age=3600",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "X-Robots-Tag": "noindex, nofollow",
+  };
+  if (path === "/robots.txt") {
+    return new Response("User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /manage\nDisallow: /api/\nDisallow: /healthz\nSitemap: " + origin + "/sitemap.xml\n", {
+      headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" },
+    });
+  }
+  if (path === "/sitemap.xml") {
+    return new Response("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>" + xmlEscape(origin) + "/</loc></url></urlset>", {
+      headers: { ...headers, "Content-Type": "application/xml; charset=utf-8" },
+    });
+  }
+  return null;
 }
 
 export default {
   async fetch(request, env, context) {
     try {
       const url = new URL(request.url);
+      if (url.pathname === "/healthz") {
+        if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "Not found." }, 404);
+        await limit(env.READ_LIMITER, request);
+        await env.DB.prepare("SELECT 1 AS ok").first();
+        return json({ ok: true });
+      }
       if (url.pathname.startsWith("/api/track/open/")) {
         if (!["GET", "HEAD"].includes(request.method)) return json({ error: "Not found." }, 404);
         await limit(env.READ_LIMITER, request);
@@ -886,6 +920,12 @@ export default {
         return await handleUnsubscribe(request, env, url.pathname.slice("/unsubscribe/".length));
       }
       if (url.pathname.startsWith("/api/")) return await routeApi(request, env, url, context);
+      if (["/robots.txt", "/sitemap.xml"].includes(url.pathname)) {
+        if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "Not found." }, 404);
+        await limit(env.READ_LIMITER, request);
+        const response = discoveryFile(url.pathname, request);
+        return request.method === "HEAD" ? new Response(null, { status: 200, headers: response.headers }) : response;
+      }
       if (["GET", "HEAD"].includes(request.method)) return await asset(request, env, url.pathname);
       return json({ error: "Not found." }, 404);
     } catch (error) {
