@@ -9,9 +9,9 @@ export default defineConfig(({ mode }) => ({
     workersDev: true,
     triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
     assets: {
-      htmlHandling: "none",
+      htmlHandling: "auto-trailing-slash",
       notFoundHandling: "404-page",
-      runWorkerFirst: ["/api/*"],
+      runWorkerFirst: ["/api/*", "/unsubscribe/*", "/healthz", "/robots.txt", "/sitemap.xml"],
     },
     observability: { enabled: false },
     env: {
