@@ -1,6 +1,6 @@
 # PING security and launch review
 
-**Status: Incomplete.** This is a source review and account-configuration check, not a security clearance. No confirmed unauthorized data access was established. A prior-source booking race has been fixed locally but not tested or deployed. The current Cloudflare account has two-factor authentication disabled. Production Worker secret binding names were checked without reading values; all six required bindings are present.
+**Status: Incomplete.** This is a source review and account-configuration check, not a security clearance. No confirmed unauthorized data access was established. The booking race and production routing fixes are deployed. The current Cloudflare account has two-factor authentication disabled. Production Worker secret binding names were checked without reading values; all six required bindings are present.
 
 ## Scope
 
@@ -20,11 +20,12 @@ The app is a single-owner Worker with D1. It does not implement GraphQL, SAML, M
 
 ## Findings and changes in this working copy
 
-1. **Stale concurrent reschedule could overwrite a newer choice.** The update checked the booking token and availability but did not assert the original start time still matched the row read earlier. A second in-flight reschedule with the same valid guest link could therefore replace the first result. The conditional update now includes the expected original start time, so only the first write can succeed. The regression test passes in the owner's latest run.
+1. **Stale concurrent reschedule could overwrite a newer choice.** The update checked the booking token and availability but did not assert the original start time still matched the row read earlier. A second in-flight reschedule with the same valid guest link could therefore replace the first result. The conditional update now includes the expected original start time, so only the first write can succeed. The regression test passes and the fix is deployed.
 2. **The website was missing launch basics.** Added a custom 404 page, favicon, terms page, hostname-specific `robots.txt` and `sitemap.xml`, and a compressed 1200 × 630 social preview image. The SEO hostname and image URL in `public/index.html` must be changed when self-hosters deploy under another hostname.
-3. **Visitor analytics had not been set up.** A Cloudflare Web Analytics site was created for the current Worker hostname. The source now asks before loading its performance beacon and offers a privacy choice in the footer. Analytics records page-load performance only; it does not measure time on page, individual email opens, or booking conversion events. A confirmed booking is already saved in the owner's booking data. The new code has not been deployed, so the live page is not yet sending analytics.
-4. **No simple health endpoint existed.** Added `/healthz`, which performs a bounded `SELECT 1` and returns no application data, plus a passing regression test. It has not yet been deployed.
-5. **The style policy allowed inline CSS.** Removed inline CSS from the unsubscribe page, moved its small presentation rules into a same-origin stylesheet, and removed `style-src 'unsafe-inline'` from the Worker, static asset, and unsubscribe response policies. The resulting policies allow same-origin styles only where needed. The owner’s latest production build succeeded; browser rendering has not been checked.
+3. **Visitor analytics had not been set up.** A Cloudflare Web Analytics site was created for the current Worker hostname. The source asks before loading its performance beacon and offers a privacy choice in the footer. Analytics records page-load performance only; it does not measure time on page, individual email opens, or booking conversion events. A confirmed booking is already saved in the owner's booking data. This code is deployed.
+4. **No simple health endpoint existed.** Added `/healthz`, which performs a bounded `SELECT 1` and returns no application data, plus a passing regression test. It is deployed and routed to the Worker. The live fetch check was declined because the endpoint is intentionally disallowed by `robots.txt`.
+5. **The style policy allowed inline CSS.** Removed inline CSS from the unsubscribe page, moved its small presentation rules into a same-origin stylesheet, and removed `style-src 'unsafe-inline'` from the Worker, static asset, and unsubscribe response policies. The resulting policies allow same-origin styles only where needed. The production build succeeded and this version is deployed.
+6. **Static asset settings sent the homepage and Worker-only paths to 404s.** Changed HTML path handling to the default canonical routing, and routed API, unsubscribe, health, and site-discovery paths through the Worker. The corrected homepage and sitemap were verified on the live workers.dev hostname.
 
 ## Account and data risks still open
 
@@ -39,6 +40,6 @@ The app is a single-owner Worker with D1. It does not implement GraphQL, SAML, M
 
 ## Validation status
 
-The owner’s latest local run reports 76 tests passed, zero failed, followed by a successful Cloudflare production build. This verifies the tested working copy as reported in the attached terminal output; browser end-to-end checks, independent review, formal coverage ledger and report validators remain incomplete. This environment’s OS-enforced sandbox still cannot start (`sandbox_apply: Operation not permitted`), and Docker’s daemon is unavailable. `git diff --check` passes here. The working-copy changes have not been pushed or deployed. No conclusion here proves that the deployed service cannot be hacked or that there are no data leaks.
+The latest local run passed all 76 tests and the Cloudflare production build; `git diff --check` passed. Release commit `de8d59d` is on GitHub. Cloudflare deployment `9b3ff5d1-06aa-4e43-a5d0-78eae407eddc` serves version `d1ee2567-00ef-4017-a047-c5fe25fe10ee` to 100% of traffic. The public homepage and sitemap were fetched successfully. The fetch tool was blocked by the site's own robots rules for `/api/` and `/healthz`; browser end-to-end checks, independent review, formal coverage ledger and report validators remain incomplete. No conclusion here proves that the deployed service cannot be hacked or that there are no data leaks.
 
 The source review is recorded in this file. Re-run the tests, build, rendered browser checks and account review after the changes are executed in the required isolated environment.
