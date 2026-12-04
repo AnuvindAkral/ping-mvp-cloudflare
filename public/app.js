@@ -1,4 +1,5 @@
 import { reviewEmail } from "./email-review.js";
+import { templates, parseContacts, personalize } from "./outreach-templates.js";
 
 const app = document.querySelector("#app");
 
@@ -374,7 +375,7 @@ async function dashboard() {
   function emailState(email) {
     if (email.repliedAt) return ["Reply received", "good"];
     if (email.openedAt) return ["Opened · estimate", "warm"];
-    if (email.tracked) return ["Sent with PING", "plain"];
+    if (email.tracked) return ["No open signal yet", "plain"];
     return ["Imported · no open data", "plain"];
   }
 
@@ -395,7 +396,7 @@ async function dashboard() {
     const meta = el("div", undefined, "email-meta");
     const status = emailState(email);
     meta.append(pill(status[0], status[1]), el("time", fmt(email.sentAt)));
-    if (email.openedAt) meta.append(el("small", "Opened " + fmt(email.openedAt)));
+    if (email.openedAt) meta.append(el("small", "First open signal " + fmt(email.openedAt)));
     if (email.repliedAt) meta.append(el("small", "Reply " + fmt(email.repliedAt)));
     row.append(copy, meta);
     return row;
@@ -547,6 +548,13 @@ async function dashboard() {
     const state = emailState(email);
     info.append(el("span", "To " + (email.to || "—")), el("span", fmt(email.sentAt)), pill(state[0], state[1]));
     box.append(info, el("pre", email.body || "Message body is unavailable.", "email-body"));
+    const tracking = panel("Open tracking");
+    tracking.append(el("p", email.openedAt
+      ? "First image load: " + fmt(email.openedAt)
+      : email.tracked ? "No tracking image has loaded yet. Reading status is unknown."
+        : "This message has no PING tracking image. Opens cannot be measured retroactively."));
+    tracking.append(el("p", "An image load can come from the recipient, a privacy proxy, or an automated scanner. Blocked images can hide real opens. This does not measure reading time.", "fine-print"));
+    box.append(tracking);
     box.append(btn("Track this person", () => editContact({ email: singleRecipient(email.to) }), "secondary"));
     const review = panel("Writing notes", "Patterns to consider next time; these are not an AI detection score.");
     renderWritingReview(review, { subject: email.subject || "", body: email.body || "" });
@@ -559,7 +567,12 @@ async function dashboard() {
 
   function drawEmails() {
     heading("EMAILS", "Sent mail", "Messages sent from your connected Gmail account.",
-      [btn("Compose", compose, "primary compact"), btn("Sync now", syncRecent, "secondary compact"), btn("Import history", importHistory, "secondary compact")]);
+      [btn("Compose", compose, "primary compact"), btn("Refresh open signals", async () => {
+        try { await refresh(); } catch (problem) { bannerText = problem.message; draw(); }
+      }, "secondary compact"), btn("Sync now", syncRecent, "secondary compact"), btn("Import history", importHistory, "secondary compact")]);
+    if (location.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
+      content.append(el("p", "Open tracking needs a public HTTPS PING address. This local workspace cannot receive image requests from recipients. Deploy PING before sending tracked mail.", "notice-banner"));
+    }
     content.append(el("p", "Only mail sent through PING can have an open estimate. Privacy settings can hide or simulate an image load.", "fine-print"));
     const box = panel("Latest messages", data.emails.length + " loaded");
     if ((data.pendingSends || []).length) {
@@ -636,6 +649,35 @@ async function dashboard() {
   function drawPeople() {
     heading("PEOPLE", "Remember the person.", "Keep the context, the next step, and the people you want to stay in touch with.",
       [btn("Add a person", () => editContact(), "primary compact")]);
+    const importer = panel("Import people", "Upload or paste CSV columns: email,name,company,context. Preview before saving.");
+    const upload = field(importer, "CSV file", "file");
+    upload.accept = ".csv,text/csv";
+    const csv = field(importer, "Paste CSV", "textarea");
+    const report = el("p", "", "fine-print");
+    let prepared = [];
+    const saveImport = btn("Save imported people", async () => {
+      saveImport.disabled = true;
+      let savedCount = 0;
+      try {
+        for (const person of prepared) { await api("/api/admin/contacts", person); savedCount++; }
+        bannerText = `${savedCount} people processed. Existing contacts were preserved.`;
+        await refresh();
+      } catch (problem) { prepared = prepared.slice(savedCount); report.textContent = `${savedCount} processed. ${problem.message} Preview again to retry; duplicates are preserved.`; }
+    }, "primary compact");
+    saveImport.disabled = true;
+    csv.oninput = () => { prepared = []; saveImport.disabled = true; };
+    upload.onchange = async () => {
+      prepared = []; saveImport.disabled = true;
+      const file = upload.files[0];
+      if (!file) return;
+      if (file.size > 250000) { report.textContent = "Choose a CSV under 250 KB."; return; }
+      csv.value = await file.text();
+    };
+    importer.append(btn("Preview import", () => {
+      try { prepared = parseContacts(csv.value); report.textContent = `${prepared.length} unique people: ` + prepared.slice(0, 10).map(p => p.email).join(", "); saveImport.disabled = !prepared.length; }
+      catch (problem) { prepared = []; saveImport.disabled = true; report.textContent = problem.message; }
+    }, "secondary compact"), saveImport, report);
+    content.append(importer);
     const box = panel("Your contacts", (data.contacts || []).length + " saved");
     const controls = el("div", undefined, "form-grid");
     const search = field(controls, "Search name, company, or email", "search");
@@ -719,6 +761,31 @@ async function dashboard() {
 
   function drawDrafts() {
     heading("DRAFTS", "Give the next email a little care.", "Save a thought, check the wording, and return when you’re ready.", [btn("Write an email", () => compose(), "primary compact")]);
+    const starters = panel("Starter templates", "Replace every {{field}} with facts you have checked. Each template opens as an editable draft.");
+    templates.forEach(template => starters.append(btn(template.name, () => compose(template), "secondary compact")));
+    content.append(starters);
+    const merge = panel("Personalize for People", "Create editable drafts for up to 20 active contacts. Review each draft before sending.");
+    const chosenTemplate = select(merge, "Template", templates.map((t, i) => [String(i), t.name]));
+    const sender = field(merge, "Your sign-off", "text", data.settings.hostName);
+    const proof = field(merge, "Your relevant work or evidence", "textarea");
+    const role = field(merge, "Role or topic", "text");
+    const mergeStatus = el("p", "", "fine-print");
+    const generate = btn("Create personalized drafts", async () => {
+      generate.disabled = true;
+      let count = 0;
+      try {
+        const template = templates[Number(chosenTemplate.value)];
+        for (const person of (data.contacts || []).filter(p => p.status === "active").slice(0, 20)) {
+          const values = { ...person, sender: sender.value, proof: proof.value, role: role.value, topic: role.value, update: proof.value };
+          await api("/api/admin/drafts", { to: person.email, subject: personalize(template.subject, values), body: personalize(template.body, values) });
+          count++;
+        }
+        bannerText = `${count} drafts created. Review remaining placeholders and facts.`;
+        await refresh();
+      } catch (problem) { mergeStatus.textContent = `${count} drafts created. ${problem.message}`; }
+    }, "secondary compact");
+    merge.append(generate, mergeStatus);
+    content.append(merge);
     const box = panel("Saved drafts", (data.drafts || []).length + " saved");
     if (!(data.drafts || []).length) box.append(el("p", "Drafts work before you connect Google. Start writing and choose Save draft.", "empty-state muted"));
     for (const draft of data.drafts || []) {
@@ -807,6 +874,7 @@ async function dashboard() {
     }, "secondary");
     const send = btn("Send message", async () => {
         if (busy || uncertain || !data.google.connected || !form.reportValidity()) return;
+        if (/\{\{[^}]+\}\}/.test(subject.value + body.value)) { error.textContent = "Replace all template fields before sending."; return; }
         busy = true;
         send.disabled = true;
         save.disabled = true;
@@ -833,7 +901,17 @@ async function dashboard() {
         } finally { busy = false; save.disabled = false; send.disabled = !data.google.connected || uncertain; }
       }, "primary");
     send.disabled = !data.google.connected;
-    actions.append(btn("Close", close, "text-button"), save, send);
+    const gmailDraft = btn("Save to Gmail Drafts", async () => {
+      if (busy || !form.reportValidity()) return;
+      busy = true; gmailDraft.disabled = true; send.disabled = true; save.disabled = true;
+      try {
+        await api("/api/admin/google/drafts", values());
+        error.textContent = "Saved in Gmail Drafts. No email was sent.";
+      } catch (problem) { error.textContent = problem.message + " If permission was denied, reconnect Google in Settings to grant draft access. Check Gmail Drafts before retrying."; }
+      finally { busy = false; save.disabled = false; send.disabled = !data.google.connected || uncertain; }
+    }, "secondary");
+    gmailDraft.disabled = !data.google.connected;
+    actions.append(btn("Close", close, "text-button"), save, gmailDraft, send);
     if (draftId) form.append(btn("Delete saved draft", async () => {
       if (busy || !confirm("Delete this saved draft?")) return;
       busy = true;

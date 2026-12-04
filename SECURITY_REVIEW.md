@@ -1,6 +1,6 @@
 # PING security review
 
-**Status:** Source review and local checks found no confirmed API authorization, data disclosure, injection, or token-storage vulnerability. This is a scoped review, not a penetration test or a guarantee that an internet-facing app cannot be hacked. Cloudflare deployment and Google OAuth production configuration remain unverified.
+**Status:** Preliminary source review only; the requested full security audit is incomplete. No confirmed exploit was established by the preliminary review, but this is not a security clearance or a claim that the live service cannot be hacked. The app is deployed on Cloudflare and its unauthenticated admin dashboard route returned an authentication error. Production Google OAuth authorization remains pending.
 
 ## Scope and method
 
@@ -27,15 +27,14 @@ No live endpoints, Cloudflare control-plane operations, Gmail/Calendar APIs, pro
 
 ## Checks run
 
-- `npm test`: **48 tests passed**, including OAuth/account switching, token secrecy, bounded provider responses, guest data boundaries, tracked sending, unsubscribe, Calendar sync, CSRF, rate limiting, request limits, and booking concurrency. Tests use Node's in-memory SQLite and mock external APIs.
-- `npm run build`: **passed** with the Cloudflare `cf` build.
+- Earlier workspace run: **71 tests passed** and the build passed before this review's final outreach changes. Current verification must be recorded in the run-specific report, because those earlier results do not cover later edits.
 - Gitleaks: **no leaks found** in the project scan.
 - `npm audit --audit-level=high`: **passed**, with 0 reported vulnerabilities.
 - OpenCode Review: delegated file selection and rule resolution completed for Worker, OAuth, mail, Calendar, browser, configuration, migrations, and tests. No native scan was run through an external model provider.
 
 ## Remaining validation and hardening
 
-- The current workspace has no production Cloudflare deployment. The actual D1 binding, rate-limit bindings, Turnstile hostname/action, TLS behavior, secrets, migrations, and observability settings must be checked after deployment. The code declares the expected bindings but cannot prove the live Worker uses them.
+- Production D1 migrations and Worker deployment completed. The Cloudflare dashboard settings, binding values, Turnstile hostname/action, TLS behavior, secret rotation, and observability configuration still need owner-side verification; code and deployment success do not prove these are configured as intended.
 - No public browser session, live Google OAuth, Gmail send, Calendar invitation, or production-D1 test was performed. Google classifies Gmail read access as restricted; each self-hosted owner needs their own OAuth project and may need Google's verification and security assessment before broad distribution. See the setup notes in `README.md`.
 - Booking names, email addresses, notes, and visitor messages are stored as ordinary D1 values. Cloudflare's D1 encryption protects provider storage, while app-level encryption is currently applied only to Google tokens, mail summaries, and Calendar busy ranges. Restrict Cloudflare account access and avoid sensitive visitor notes.
 - Google API response bounds reduce malformed or unusually large provider data exposure. Full Gmail message bodies are fetched on demand and returned to the authenticated owner over HTTPS; PING does not persist those bodies in D1.
@@ -43,3 +42,5 @@ No live endpoints, Cloudflare control-plane operations, Gmail/Calendar APIs, pro
 - No complete OS sandbox with explicit CPU, memory, process, file-size, disk, and wall-clock caps was available for this pass. The local tests and build completed, but they are ordinary workspace checks rather than isolated penetration-test evidence. No live service or Python development server was started.
 
 No source-grounded exploit was confirmed in this pass. That result applies only to the reviewed source and test fixtures; it does not establish that deployed secrets, account permissions, or runtime settings are correct.
+
+See the dated run report under `/Users/anuvindmac/Documents/DIY Setup/security-reviews/` for current scope, blockers, and findings. The full audit could not meet its required OS-isolated execution controls, so target-controlled test/build execution was not used as security evidence.

@@ -300,9 +300,15 @@ test("Gmail tracked send: sends one recipient, hashes tracking tokens, and recor
   const invalid = await call("/api/track/open/" + tracking[1] + "?t=bad");
   assert.equal(invalid.response.headers.get("Content-Type"), "image/gif");
   assert.equal(db.sqlite.prepare("SELECT opened_at FROM outreach_emails WHERE id=?").get(result.body.id).opened_at, null);
+  await call("/api/track/open/" + tracking[1] + "?t=" + tracking[2], { method: "HEAD" });
+  assert.equal(db.sqlite.prepare("SELECT opened_at FROM outreach_emails WHERE id=?").get(result.body.id).opened_at, null);
   await call("/api/track/open/" + tracking[1] + "?t=" + tracking[2]);
   const firstOpen = db.sqlite.prepare("SELECT opened_at FROM outreach_emails WHERE id=?").get(result.body.id).opened_at;
   assert.equal(firstOpen, fixedNow);
+  const visible = await call("/api/admin/emails", { headers: { Cookie: cookie } });
+  assert.equal(visible.body.emails[0].openedAt, fixedNow);
+  assert.equal(visible.body.emails[0].tracked, true);
+  assert.equal(JSON.stringify(visible.body).includes(tracking[2]), false);
   Date.now = () => (fixedNow + 600) * 1000;
   await call("/api/track/open/" + tracking[1] + "?t=" + tracking[2]);
   assert.equal(db.sqlite.prepare("SELECT opened_at FROM outreach_emails WHERE id=?").get(result.body.id).opened_at, firstOpen);

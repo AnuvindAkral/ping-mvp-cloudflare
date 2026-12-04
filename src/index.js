@@ -1,5 +1,6 @@
 import { GoogleError, disconnectGoogle, finishGoogleOAuth, googleStatus, startGoogleOAuth } from "./google-crypto.js";
 import { readJsonCapped } from "./http-json.js";
+import { createGmailDraft } from "./google-mail.js";
 import { archiveContact, deleteContact, deleteDraft, exportWorkspace, listContacts, listDrafts, outreachSummary, saveContact, saveDraft } from "./outreach-workspace.js";
 import { handleUnsubscribe, listPendingSends, listSentMail, recordOpenPixel, sendTrackedEmail, sentMailDetail, suppressEmail, syncRecentSentMail, syncSentPage } from "./google-mail.js";
 import { calendarBusyForDay, calendarBusyForRange, listCalendarEvents, syncBookingCalendarEvent, updateBookingCalendarEvent, deleteBookingCalendarEvent } from "./google-calendar.js";
@@ -637,6 +638,7 @@ async function adminPost(env, path, body, request, context, sessionHash) {
   if (path === "/api/admin/contacts/archive") return archiveContact(env, body);
   if (path === "/api/admin/contacts/delete") return deleteContact(env, body);
   if (path === "/api/admin/drafts") return saveDraft(env, body);
+  if (path === "/api/admin/google/drafts") return createGmailDraft(env, body);
   if (path === "/api/admin/drafts/delete") return deleteDraft(env, body);
   if (path === "/api/admin/google/connect") return startGoogleOAuth(request, env, sessionHash);
   if (path === "/api/admin/google/disconnect") return disconnectGoogle(env, context);
@@ -790,7 +792,7 @@ async function routeApi(request, env, url, context) {
   if (path.startsWith("/api/admin/")) {
     await limit(env.ADMIN_LIMITER, request);
     const sessionHash = await requireAdmin(request, env);
-    if (["/api/admin/emails", "/api/admin/google/sync", "/api/admin/google/sync-recent"].includes(path)) {
+    if (["/api/admin/emails", "/api/admin/google/drafts", "/api/admin/google/sync", "/api/admin/google/sync-recent"].includes(path)) {
       await limit(env.EMAIL_LIMITER, request);
     }
     const result = await adminPost(env, path, await readJson(request), request, context, sessionHash);

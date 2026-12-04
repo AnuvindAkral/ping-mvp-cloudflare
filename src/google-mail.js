@@ -296,7 +296,21 @@ function validEmail(value) {
     && /^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(value);
 }
 
+export async function createGmailDraft(env, body) {
+  if (!validEmail(body.to)) fail(400, "Enter one valid recipient email.");
+  if (typeof body.subject !== "string" || !body.subject.trim() || body.subject.length > 220 || /[\r\n]/.test(body.subject)) fail(400, "Enter a valid subject.");
+  if (typeof body.body !== "string" || !body.body.trim() || body.body.length > 12000) fail(400, "Enter a message under 12,000 characters.");
+  if (/\{\{[^}]+\}\}/.test(body.subject + body.body)) fail(400, "Replace all template fields first.");
+  const account = await accountRow(env.DB);
+  if (!account) fail(409, "Connect Google first.");
+  const mime = ["To: " + body.to, "Subject: " + encodeMimeText(body.subject), "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(body.body)].join("\r\n");
+  const draft = await googleJson(env, GMAIL_API, "/users/me/drafts", { method: "POST", body: JSON.stringify({ message: { raw: b64url(encoder.encode(mime)) } }) });
+  if (typeof draft.id !== "string") fail(502, "Google did not confirm draft creation. Check Gmail Drafts before retrying.");
+  return { id: draft.id, status: "drafted" };
+}
+
 export async function sendTrackedEmail(request, env, body) {
+  if (/\{\{[^}]+\}\}/.test(String(body.subject || "") + String(body.body || ""))) fail(400, "Replace all template fields before sending.");
   if (!validEmail(body.to)) fail(400, "Enter one valid recipient email.");
   if (typeof body.subject !== "string" || !body.subject.trim() || body.subject.length > 220 || /[\r\n]/.test(body.subject)) {
     fail(400, "Enter a subject under 220 characters.");
