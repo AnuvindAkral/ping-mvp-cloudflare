@@ -243,7 +243,7 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .guest-app .logo span { color: var(--guest-coral); }
 .guest-app .tag { color: var(--guest-muted); font-size: 12px; }
 .guest-app main { max-width: 1320px; margin: 0 auto; padding: 42px 30px 56px; }
-.guest-app .guest-layout { grid-template-columns: minmax(0, .96fr) minmax(470px, 1.04fr); align-items: center; gap: clamp(28px, 5vw, 76px); }
+.guest-app .guest-layout { grid-template-columns: minmax(0, .96fr) minmax(470px, 1.04fr); align-items: start; gap: clamp(28px, 5vw, 76px); }
 .guest-story { min-width: 0; }
 .guest-story > img { display: block; width: 100%; max-height: 370px; aspect-ratio: 1.5; object-fit: cover; border-radius: 170px 170px 18px 18px; box-shadow: 0 22px 48px #29345418; }
 .guest-story-copy { max-width: 540px; padding: 27px 16px 0; }
