@@ -123,21 +123,33 @@ function showTopError(message) {
 async function publicPage() {
   const info = await api("/api/info");
   const hostName = info.hostName || "PING host";
-  const initials = hostName.split(/\s+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase().slice(0, 2);
   document.title = hostName + " · PING";
+  document.body.classList.add("guest-app");
+  const headerTag = document.querySelector(".tag");
+  if (headerTag) headerTag.textContent = "A little space for a good conversation.";
   app.replaceChildren();
-  const layout = el("div", undefined, "layout");
-  const intro = el("section", undefined, "panel");
-  const form = el("section", undefined, "panel");
+  const layout = el("div", undefined, "layout guest-layout");
+  const intro = el("section", undefined, "guest-story");
+  const form = el("section", undefined, "panel booking-card");
   add(app, layout);
   add(layout, intro, form);
-  add(intro,
-    el("div", initials || "P", "avatar"),
-    el("p", hostName, "eyebrow"),
+  const art = el("img");
+  art.src = "/meeting-nook.webp";
+  art.alt = "Two inviting chairs beside a small table, ready for a conversation.";
+  art.width = 1536;
+  art.height = 1024;
+  art.fetchPriority = "high";
+  art.decoding = "async";
+  const storyCopy = el("div", undefined, "guest-story-copy");
+  add(storyCopy,
+    el("p", "LET’S MAKE TIME", "guest-kicker"),
+    el("p", hostName, "guest-host"),
     el("h1", info.pageTitle || "Make room for a good conversation."),
-    el("p", info.pageIntro || "An opportunity, an idea, or just something interesting. Let’s make time for it."),
-    el("div", "Your contact details stay in the host’s private PING deployment. When Google Calendar is connected, bookings are added to the host’s calendar and an invitation is emailed to you. Turnstile checks submissions; this page has no analytics.", "notice"),
+    el("p", info.pageIntro || "Choose a time that works for you. I’ll send the calendar details by email."),
   );
+  const personalNote = el("div", undefined, "host-note");
+  personalNote.append(el("span", "PING", "host-note-mark"), el("p", "Choose a time that suits you. The invite and meeting details will arrive by email.", "fine-print"));
+  add(intro, art, storyCopy, personalNote);
 
   let kind = "work";
   let chosen = null;
@@ -145,72 +157,151 @@ async function publicPage() {
   let activeWidget = null;
   let challengeToken = "";
   const choices = el("div", undefined, "choices");
-  add(form, el("h2", "How would you like to connect?"), choices);
-  const body = el("div");
-  form.append(body);
+  const top = el("div", undefined, "booking-topline");
+  top.append(el("span", "MEETING WITH " + hostName.toUpperCase(), "guest-kicker"), el("span", "No account needed", "quiet-label"));
+  const progress = el("ol", undefined, "booking-progress");
+  progress.setAttribute("aria-label", "Booking progress");
+  ["Conversation", "A time", "Your details"].forEach((label, index) => {
+    const item = el("li", undefined, index === 0 ? "current" : "");
+    item.append(el("span", String(index + 1), "progress-number"), el("span", label));
+    progress.append(item);
+  });
+  const stepOne = el("section", undefined, "booking-step step-one");
+  add(stepOne, el("p", "01 / START HERE", "step-kicker"), el("h2", "What would you like to talk about?"), choices);
+  const messageInstead = btn("Rather send a note?", () => pick("message"), "text-button note-instead");
+  const body = el("div", undefined, "booking-body");
+  add(form, top, progress, stepOne, messageInstead, body);
+  const updateProgress = (active) => {
+    for (const [index, item] of [...progress.children].entries()) {
+      item.classList.toggle("current", index === active);
+      item.classList.toggle("complete", index < active);
+      if (index === active) item.setAttribute("aria-current", "step");
+      else item.removeAttribute("aria-current");
+    }
+  };
   const pick = (nextKind) => {
     if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
     activeWidget = null;
     challengeToken = "";
     kind = nextKind;
     chosen = null;
-    for (const choice of choices.children) choice.classList.toggle("selected", choice.dataset.kind === kind);
+    for (const choice of choices.children) {
+      const selected = choice.dataset.kind === kind;
+      choice.classList.toggle("selected", selected);
+      choice.setAttribute("aria-pressed", String(selected));
+    }
+    messageInstead.hidden = kind === "message";
+    stepOne.hidden = kind === "message";
+    progress.hidden = kind === "message";
+    updateProgress(0);
     draw();
   };
   for (const [type, [title, minutes]] of Object.entries(info.types)) {
-    const choice = btn(title, () => pick(type));
+    const choice = btn("", () => pick(type), "meeting-type");
     choice.dataset.kind = type;
-    choice.append(el("small", `${minutes} minutes`));
+    choice.append(el("span", title, "meeting-type-title"), el("small", `${minutes} minutes · one to one`));
     choices.append(choice);
   }
-  const messageChoice = btn("Just a message", () => pick("message"));
-  messageChoice.dataset.kind = "message";
-  choices.append(messageChoice);
 
   async function draw() {
     body.replaceChildren();
+    const formKind = kind;
     let channel = null;
     let day = null;
     let slotList = null;
     let selection = null;
+    const details = el("section", undefined, "booking-step guest-details");
     const error = el("p", "", "error");
+    error.setAttribute("role", "status");
     if (kind !== "message") {
-      channel = select(body, "Meeting format", kind === "coffee"
-        ? [["in-person", "In person · location to agree"]]
-        : [["video", "Video call · link to agree"], ["phone", "Phone / voice chat · details to agree"]]);
-      day = field(body, `Date (${info.zone})`, "date", dayStr(new Date(), info.zone));
+      updateProgress(chosen ? 2 : 1);
+      const timeStep = el("section", undefined, "booking-step time-step");
+      add(timeStep, el("p", "02 / PICK A TIME", "step-kicker"), el("h2", "Find a time that works."),
+        el("p", `Times adjust to your time zone automatically. The host’s calendar is checked before a slot appears.`, "muted"));
+      body.append(timeStep);
+      const formats = el("fieldset", undefined, "format-picker");
+      formats.append(el("legend", "How should you meet?"));
+      const formatChoices = el("div", undefined, "format-options");
+      formats.append(formatChoices);
+      const formatsAvailable = kind === "coffee"
+        ? [["in-person", "In person", "Pick a nearby spot together"]]
+        : [["video", "Video", "Meet link in your invite"], ["phone", "Phone", "Swap details by email"]];
+      channel = { value: formatsAvailable[0][0] };
+      for (const [value, title, detail] of formatsAvailable) {
+        const format = btn("", () => {
+          channel.value = value;
+          for (const option of formatChoices.children) {
+            const selected = option === format;
+            option.classList.toggle("selected", selected);
+            option.setAttribute("aria-pressed", String(selected));
+          }
+        }, "format-option" + (value === channel.value ? " selected" : ""));
+        format.setAttribute("aria-pressed", String(value === channel.value));
+        format.append(el("span", title), el("small", detail));
+        formatChoices.append(format);
+      }
+      body.append(formats);
+      const dateSlot = el("div", undefined, "date-slot-layout");
+      const dateBlock = el("div", undefined, "date-block");
+      add(dateSlot, dateBlock);
+      const dateLabel = el("label", "Choose a day", "date-label");
+      day = el("input");
+      day.type = "date";
+      day.value = dayStr(new Date(), info.zone);
+      dateLabel.append(day);
+      dateBlock.append(dateLabel);
       day.min = day.value;
       day.max = dayStr(new Date(Date.now() + (info.horizon - 1) * 86400000), info.zone);
       const suggested = el("div", undefined, "suggested");
-      body.append(suggested);
+      dateBlock.append(suggested);
       const currentKind = kind;
       api(`/api/suggested?${new URLSearchParams({ kind })}`).then((result) => {
         if (!suggested.isConnected || kind !== currentKind) return;
-        suggested.replaceChildren(el("p", "FIRST AVAILABLE · NEXT THREE DAYS", "eyebrow"));
+        suggested.replaceChildren(el("p", "SOONEST OPENINGS", "step-kicker"));
         for (const item of result.suggested) {
-          suggested.append(btn(fmt(item.start), () => { day.value = item.day; load(item.start); }));
+          const date = new Date(item.start * 1000);
+          const quick = btn("", () => { day.value = item.day; load(item.start); }, "quick-time");
+          quick.append(el("span", date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })),
+            el("small", date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
+          suggested.append(quick);
         }
       }).catch(() => {});
       const visitorZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      body.append(el("p", `Times are displayed in ${visitorZone}. Dates use the host’s time zone.`, "muted"));
-      slotList = el("div", undefined, "slots");
-      selection = el("p", "Choose a time.", "muted");
-      add(body, slotList, selection);
+      dateBlock.append(el("p", `Your time zone: ${visitorZone}`, "timezone-note"));
+      const timesBlock = el("div", undefined, "times-block");
+      dateSlot.append(timesBlock);
+      timesBlock.append(el("p", "AVAILABLE TIMES", "step-kicker"));
+      slotList = el("div", undefined, "slots guest-slots");
+      selection = el("p", "Choose a time to continue.", "selection-note");
+      selection.setAttribute("aria-live", "polite");
+      add(timesBlock, slotList, selection);
+      body.append(dateSlot);
       const load = async (preferred = null) => {
         chosen = null;
+        details.hidden = true;
         const currentRequest = ++requestNumber;
-        slotList.replaceChildren(el("p", "Checking…"));
-        selection.textContent = "Choose a time.";
+        slotList.replaceChildren(el("p", "Checking the calendar…", "slot-loading"));
+        selection.textContent = "Choose a time to continue.";
         try {
           const result = await api(`/api/slots?${new URLSearchParams({ day: day.value, kind })}`);
           if (currentRequest !== requestNumber || !slotList.isConnected) return;
           slotList.replaceChildren();
-          if (!result.slots.length) slotList.append(el("p", "No slots available. Try another date."));
+          if (!result.slots.length) slotList.append(el("p", "No times on this day. Try another date.", "empty-slots"));
           for (const timestamp of result.slots) {
-            const choice = btn(fmt(timestamp), () => {
+            const date = new Date(timestamp * 1000);
+            const choice = btn(date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), () => {
               chosen = timestamp;
-              selection.textContent = `Selected: ${fmt(timestamp)}`;
-              for (const child of slotList.children) child.classList.toggle("selected", child === choice);
+              selection.textContent = `${date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} at ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · ${visitorZone}`;
+              for (const child of slotList.children) {
+                const selected = child === choice;
+                child.classList.toggle("selected", selected);
+                child.setAttribute("aria-pressed", String(selected));
+              }
+              details.hidden = false;
+              updateProgress(2);
+              details.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+              name.focus({ preventScroll: true });
+              beginChallenge();
             });
             slotList.append(choice);
             if (timestamp === preferred) choice.click();
@@ -223,67 +314,88 @@ async function publicPage() {
       load();
     } else {
       requestNumber += 1;
-      body.append(el("p", "No meeting required. Send a note.", "muted"));
+      updateProgress(0);
+      body.append(el("p", "Send a note to " + hostName + ".", "muted"));
     }
 
-    const name = field(body, "Your name", "text");
-    const email = field(body, "Email", "email");
+    details.hidden = kind !== "message";
+    add(details, el("p", kind === "message" ? "YOUR NOTE" : "03 / ALMOST THERE", "step-kicker"),
+      el("h2", kind === "message" ? "Leave a note." : "Who should I expect?"),
+      kind === "message" ? el("p", "A name and email is all the host needs to reply.", "muted") : el("p", "Just the basics. Your details stay private to the host.", "muted"));
+    if (kind === "message") details.append(btn("Book a meeting instead", () => pick("work"), "text-button note-instead"));
+    const detailsFields = el("div", undefined, "details-fields");
+    const name = field(detailsFields, "Your name", "text");
+    const email = field(detailsFields, "Email address", "email");
     name.required = true;
     name.autocomplete = "name";
     email.required = true;
     email.autocomplete = "email";
-    const notes = field(body, "What should we talk about?", "textarea");
+    details.append(detailsFields);
+    const optional = el("details", undefined, "optional-note");
+    optional.open = kind === "message";
+    optional.append(el("summary", kind === "message" ? "Write your message" : "Add a note for the host (optional)"));
+    const notes = field(optional, kind === "message" ? "Message" : "Anything useful to know?", "textarea");
+    notes.required = kind === "message";
+    details.append(optional);
     const challengeState = el("p", "Complete the spam check before sending.", "muted");
-    body.append(challengeState);
-    try {
-      activeWidget = await mountChallenge(body, info.siteKey, kind === "message" ? "message" : "booking",
+    details.append(challengeState);
+    body.append(details);
+    let challengeLoading = false;
+    const beginChallenge = () => {
+      if (activeWidget || challengeLoading) return;
+      challengeLoading = true;
+      challengeState.textContent = "Loading the spam check…";
+      mountChallenge(details, info.siteKey, formKind === "message" ? "message" : "booking",
         (token) => { challengeToken = token; challengeState.textContent = token ? "Spam check complete." : "Complete the spam check before sending."; },
-        (message) => { error.textContent = message; });
-    } catch (problem) {
-      error.textContent = problem.message;
-    }
-    const submit = btn(kind === "message" ? "Send message" : "Reserve this time", async () => {
+        (message) => { error.textContent = message; })
+        .then((widget) => {
+          if (!details.isConnected || details.hidden || kind !== formKind) {
+            if (widget && window.turnstile) window.turnstile.remove(widget);
+            return;
+          }
+          activeWidget = widget;
+        })
+        .catch((problem) => { error.textContent = problem.message; })
+        .finally(() => { challengeLoading = false; });
+    };
+    const submit = btn(kind === "message" ? "Send note" : "Confirm this time", async () => {
       error.textContent = "";
       submit.disabled = true;
       try {
         if (!name.value.trim() || !email.value.trim()) throw new Error("Enter your name and email address to reserve a meeting.");
         if (!email.validity.valid) throw new Error("Enter a valid email address.");
+        if (kind === "message" && !notes.value.trim()) throw new Error("Write a short note first.");
         const payload = { name: name.value, email: email.value, notes: notes.value, turnstileToken: challengeToken };
         if (!challengeToken) throw new Error("Complete the spam check first.");
         if (kind === "message") {
           await api("/api/message", payload);
-          body.replaceChildren(el("h2", "Message saved"), el("p", "Your message is in the private inbox."));
+          if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
+          activeWidget = null;
+          body.replaceChildren(el("div", "NOTE SENT", "step-kicker"), el("h2", "Thanks for reaching out."), el("p", "Your note is with " + hostName + "."));
           return;
         }
         if (!chosen) throw new Error("Choose an available time first.");
         const booking = await api("/api/book", { ...payload, kind, start: chosen, channel: channel.value });
+        if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
+        activeWidget = null;
         body.replaceChildren(
-          el("h2", "Time reserved"),
-          el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`),
-          el("p", booking.calendarSync === "synced" ? "A Google Calendar invitation was sent to your email." : booking.calendarSync === "failed" ? "Your time is reserved, but the host’s calendar could not be updated." : "Your time is reserved. The host can connect a calendar to send an invitation.", "notice"),
-          btn("Add to your calendar (.ics)", () => ics(booking)),
+          el("div", "YOU’RE BOOKED", "step-kicker"),
+          el("h2", "You’re booked."),
+          el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`, "confirmed-time"),
+          el("p", booking.calendarSync === "synced" ? "The invitation is on its way to your inbox." : booking.calendarSync === "failed" ? "Your time is held, but the host’s calendar needs an update. Please contact the host." : "Your time is held. The host will follow up with the calendar invitation.", "confirmation-note"),
+          btn("Add to your calendar", () => ics(booking), "primary calendar-action"),
         );
         if (booking.meetLink) {
           const meet = el("a", "Open Google Meet");
           meet.href = booking.meetLink;
           meet.target = "_blank";
           meet.rel = "noopener noreferrer";
+          meet.className = "meet-action";
           body.append(meet);
         }
-        body.append(btn("Cancel reservation", async () => {
-          try {
-            const cancelled = await api("/api/cancel", { id: booking.id, token: booking.token });
-            body.replaceChildren(el("h2", "Reservation cancelled"),
-              el("p", cancelled.calendarSync === "failed"
-                ? "Your reservation is cancelled, but the host’s calendar could not be updated. Please contact the host."
-                : cancelled.calendarSync === "removed" ? "The host’s calendar invitation was removed."
-                  : "Your reservation is cancelled."));
-          } catch (problem) {
-            body.append(el("p", problem.message, "error"));
-          }
-        }));
-        const manageLink = el("a", "Save this private manage / reschedule link");
+        const manageLink = el("a", "Need to change the plan? Reschedule or cancel");
         manageLink.href = `/manage#${encodeURIComponent(booking.id)}:${encodeURIComponent(booking.token)}`;
+        manageLink.className = "manage-action";
         body.append(manageLink);
       } catch (problem) {
         error.textContent = problem.message;
@@ -295,7 +407,9 @@ async function publicPage() {
         submit.disabled = false;
       }
     }, "primary");
-    add(body, submit, error);
+    if (kind === "message") beginChallenge();
+    details.append(submit, error,
+      el("p", "Your information is used only to arrange this conversation. Booking protection by Cloudflare.", "fine-print consent-note"));
   }
   pick(kind);
 }
@@ -304,6 +418,8 @@ async function adminPage() {
   document.body.classList.add("private-app");
   const headerTag = document.querySelector(".tag");
   if (headerTag) headerTag.textContent = "Private workspace";
+  const footerCopy = document.querySelector("footer span");
+  if (footerCopy) footerCopy.textContent = "PING · Your private workspace.";
   try {
     await dashboard();
     return;
@@ -421,8 +537,8 @@ async function dashboard() {
     const failed = booking.calendar_sync_status === "failed";
     row.append(when, person, pill(synced ? "Calendar synced" : failed ? "Needs calendar sync"
       : data.google.connected ? "Not on calendar" : "Calendar off", synced ? "good" : failed ? "warm" : "plain"));
-    if (failed && data.google.connected) {
-      row.append(btn("Retry", async () => {
+    if (!synced && data.google.connected) {
+      row.append(btn(failed ? "Retry invite" : "Add to Calendar", async () => {
         try {
           await api("/api/admin/bookings/" + encodeURIComponent(booking.id) + "/calendar-sync", {});
           await refresh();
@@ -792,12 +908,81 @@ async function dashboard() {
     }, "secondary compact");
     merge.append(generate, mergeStatus);
     content.append(merge);
+    const experiments = panel("Compare two versions", "Change one thing at a time. PING splits people evenly and prepares drafts for you to review and send.");
+    const expName = field(experiments, "Test name", "text");
+    expName.maxLength = 80;
+    const hypothesis = field(experiments, "What do you expect to improve?", "text");
+    hypothesis.maxLength = 500;
+    const variantFields = [];
+    for (const variant of ["A", "B"]) {
+      const section = el("details", undefined, "writing-review");
+      const summary = el("summary", "Version " + variant);
+      section.append(summary);
+      const subject = field(section, "Subject " + variant, "text");
+      subject.maxLength = 220;
+      const body = field(section, "Message " + variant, "textarea");
+      body.maxLength = 12000;
+      body.rows = 5;
+      variantFields.push({ variant, subject, body });
+      experiments.append(section);
+    }
+    const experimentStatus = el("p", "", "fine-print");
+    const startTest = btn("Prepare A/B drafts", async () => {
+      const people = (data.contacts || []).filter(person => person.status === "active").slice();
+      if (people.length < 2) { experimentStatus.textContent = "Add at least two active people first."; return; }
+      if (people.length > 20) people.length = 20;
+      if (!expName.value.trim() || !hypothesis.value.trim() || variantFields.some(v => !v.subject.value.trim() || !v.body.value.trim())) {
+        experimentStatus.textContent = "Add a test name, a clear hypothesis, and both complete versions."; return;
+      }
+      startTest.disabled = true;
+      let made = 0;
+      try {
+        const experiment = await api("/api/admin/experiments", { name: expName.value, hypothesis: hypothesis.value });
+        for (let i = people.length - 1; i > 0; i--) {
+          const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+          [people[i], people[j]] = [people[j], people[i]];
+        }
+        for (let i = 0; i < people.length; i++) {
+          const variant = variantFields[i % 2];
+          const person = people[i];
+          const values = { ...person, sender: sender.value, proof: proof.value, role: role.value, topic: role.value, update: proof.value };
+          await api("/api/admin/drafts", {
+            to: person.email,
+            subject: personalize(variant.subject.value, values),
+            body: personalize(variant.body.value, values),
+            experimentId: experiment.id,
+            experimentVariant: variant.variant,
+          });
+          made++;
+        }
+        experimentStatus.textContent = `Prepared ${made} drafts. Review and send each one; PING will count sends, estimated opens, and replies.`;
+        await refresh();
+      } catch (problem) { experimentStatus.textContent = `${made} drafts prepared. ${problem.message}`; }
+      finally { startTest.disabled = false; }
+    }, "primary compact");
+    experiments.append(startTest, experimentStatus,
+      el("p", "Use replies as the main signal. Open counts are estimates, and a small list cannot prove a winner. Compare one change and keep the test active until you have enough replies to learn from.", "fine-print"));
+    for (const experiment of data.experiments || []) {
+      const group = el("article", undefined, "experiment-result");
+      group.append(el("strong", experiment.name), el("p", experiment.hypothesis, "muted"));
+      for (const variant of ["A", "B"]) {
+        const stats = experiment.variants[variant];
+        group.append(el("p", `Version ${variant} · ${stats.sent} sent · ${stats.opened} estimated opens · ${stats.replied} replies`));
+      }
+      if (experiment.status === "active") group.append(btn("Finish test", async () => {
+        try { await api("/api/admin/experiments/complete", { id: experiment.id }); await refresh(); }
+        catch (problem) { experimentStatus.textContent = problem.message; }
+      }, "text-button"));
+      else group.append(el("small", "Finished", "fine-print"));
+      experiments.append(group);
+    }
+    content.append(experiments);
     const box = panel("Saved drafts", (data.drafts || []).length + " saved");
-    if (!(data.drafts || []).length) box.append(el("p", "Drafts work before you connect Google. Start writing and choose Save draft.", "empty-state muted"));
+    if (!(data.drafts || []).length) box.append(el("p", "No drafts yet. Start with a template above or write a note of your own.", "empty-state muted"));
     for (const draft of data.drafts || []) {
       const row = btn("", () => compose(draft), "email-row");
       const copy = el("div", undefined, "email-copy");
-      copy.append(el("strong", draft.subject || "Untitled draft"), el("span", draft.to || "Recipient to be added"), el("p", draft.body.slice(0, 140), "muted"));
+      copy.append(el("strong", draft.subject || "Untitled draft"), el("span", (draft.to || "Recipient to be added") + (draft.experimentVariant ? " · Test " + draft.experimentVariant : "")), el("p", draft.body.slice(0, 140), "muted"));
       row.append(copy, el("time", fmt(draft.updatedAt), "fine-print"));
       box.append(row);
     }
@@ -857,7 +1042,8 @@ async function dashboard() {
     const error = el("p", "", "error");
     error.setAttribute("role", "status");
     let draftId = seed.id || "";
-    const values = () => ({ to: to.value, subject: subject.value, body: body.value });
+    const values = () => ({ to: to.value, subject: subject.value, body: body.value,
+      ...(seed.experimentId ? { experimentId: seed.experimentId, experimentVariant: seed.experimentVariant } : {}) });
     let saved = JSON.stringify(values());
     let busy = false;
     let uncertain = false;
@@ -1094,7 +1280,7 @@ async function dashboard() {
     }
     content.append(saved);
     const access = panel("Google access");
-    access.append(el("p", "Gmail access is limited to reading and sending mail. Calendar access checks free/busy time and manages events on your primary calendar.", "muted"));
+    access.append(el("p", "Gmail access reads sent mail, creates drafts, and sends messages you choose. Calendar access checks availability and manages invitations on your primary calendar.", "muted"));
     access.append(el("p", "Each self-hosted PING needs its own Google OAuth client. Google may require app verification for public OAuth use.", "fine-print"));
     content.append(access);
   }
@@ -1132,18 +1318,34 @@ async function managePage(cancelResult = "") {
   const auth = { id: decodeURIComponent(rawId), token: decodeURIComponent(rawToken) };
   const booking = await api("/api/manage", auth);
   const info = await api("/api/info");
+  const actionStatus = typeof cancelResult === "object" ? cancelResult.status : cancelResult;
+  const actionCalendar = typeof cancelResult === "object" ? cancelResult.calendarSync : "";
+  document.body.classList.add("guest-app");
+  const headerTag = document.querySelector(".tag");
+  if (headerTag) headerTag.textContent = "Your conversation, on your terms.";
   app.replaceChildren();
-  const panel = el("section", undefined, "panel");
+  const panel = el("section", undefined, "panel manage-card");
   app.append(panel);
-  add(panel, el("p", "YOUR CONVERSATION", "eyebrow"), el("h1", "Make time work for you."),
-    el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`), el("p", booking.status, "muted"));
+  add(panel, el("p", "YOUR CONVERSATION", "guest-kicker"), el("h1", actionStatus === "rescheduled" ? "You’re all set." : "Need another time?"));
   if (booking.status !== "booked") {
-    if (cancelResult === "failed") panel.append(el("p", "Your reservation is cancelled, but the host’s calendar could not be updated. Please contact the host.", "notice"));
+    panel.append(el("p", "This reservation has been cancelled.", "manage-time"));
+    if (cancelResult === "failed") panel.append(el("p", "The host’s calendar could not be updated. Please contact the host.", "confirmation-note"));
+    else if (cancelResult === "removed") panel.append(el("p", "The calendar invitation has been removed.", "confirmation-note"));
+    panel.append(el("a", "Return to the booking page", "manage-action")).href = "/";
     return;
   }
-  const day = field(panel, `New date (${info.zone})`, "date", dayStr(new Date(booking.start * 1000), info.zone));
-  const slots = el("div", undefined, "slots");
+  panel.append(el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`, "manage-time"));
+  panel.append(el("p", actionStatus === "rescheduled"
+    ? actionCalendar === "synced" ? "Your new time is set. The calendar invitation has been updated."
+      : actionCalendar === "failed" ? "Your new time is held, but the host’s calendar could not be updated. Please contact the host."
+        : "Your new time is held. Please contact the host to confirm the calendar invitation."
+    : "Choose another open time below. The host’s invitation will be updated when you confirm.", "confirmation-note"));
+  const day = field(panel, `Choose a new day · ${info.zone}`, "date", dayStr(new Date(booking.start * 1000), info.zone));
+  day.min = dayStr(new Date(), info.zone);
+  day.max = dayStr(new Date(Date.now() + (info.horizon - 1) * 86400000), info.zone);
+  const slots = el("div", undefined, "slots guest-slots manage-slots");
   const error = el("p", "", "error");
+  error.setAttribute("role", "status");
   panel.append(slots, error);
   let chosen = null;
   let sequence = 0;
@@ -1156,24 +1358,29 @@ async function managePage(cancelResult = "") {
       if (current !== sequence) return;
       slots.replaceChildren();
       for (const timestamp of result.slots) {
-        const button = btn(fmt(timestamp), () => {
+        const button = btn(new Date(timestamp * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), () => {
           chosen = timestamp;
-          for (const child of slots.children) child.classList.toggle("selected", child === button);
+          for (const child of slots.children) {
+            const selected = child === button;
+            child.classList.toggle("selected", selected);
+            child.setAttribute("aria-pressed", String(selected));
+          }
         });
+        button.setAttribute("aria-pressed", "false");
         slots.append(button);
       }
-      if (!result.slots.length) slots.append(el("p", "No availability on this date."));
+      if (!result.slots.length) slots.append(el("p", "No times on this day. Try another date.", "empty-slots"));
     } catch (problem) { error.textContent = problem.message; }
   };
   day.onchange = load;
   await load();
-  panel.append(btn("Reschedule", async () => {
+  panel.append(btn("Confirm new time", async () => {
     try {
       if (chosen === null) throw new Error("Choose a time.");
-      await api("/api/reschedule", { ...auth, start: chosen });
-      await managePage();
+      const updated = await api("/api/reschedule", { ...auth, start: chosen });
+      await managePage({ status: "rescheduled", calendarSync: updated.calendarSync });
     } catch (problem) { error.textContent = problem.message; }
-  }, "primary"), btn("Download calendar event (.ics)", () => ics(booking)), btn("Cancel reservation", async () => {
+  }, "primary"), btn("Add current time to calendar", () => ics(booking), "secondary"), btn("Cancel reservation", async () => {
     if (!confirm("Cancel this reservation?")) return;
     try { const cancelled = await api("/api/cancel", auth); await managePage(cancelled.calendarSync); }
     catch (problem) { error.textContent = problem.message; }

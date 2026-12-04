@@ -1,4 +1,5 @@
 import { fail, hashRecipient, hex, randomId, seal, unseal } from "./google-crypto.js";
+import { validateExperimentTag } from "./experiments.js";
 
 const CONTACT_LIMIT = 500;
 const DRAFT_LIMIT = 100;
@@ -105,9 +106,10 @@ export async function saveDraft(env, input) {
   const to = emailField(input.to, true);
   const subject = textField(input.subject ?? "", "subject", 220);
   const body = textField(input.body ?? "", "message", 12000, true);
+  const experiment = await validateExperimentTag(env, input.experimentId, input.experimentVariant);
   if (!to && !subject && !body) fail(400, "Write something before saving a draft.");
   const now = Math.floor(Date.now() / 1000);
-  const content = await seal(env, { to, subject, body });
+  const content = await seal(env, { to, subject, body, experimentId: experiment.id, experimentVariant: experiment.variant });
   let id;
   if (input.id !== undefined) {
     id = validId(input.id);

@@ -11,6 +11,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0002_outreach.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0003_sync_cursor.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0004_workspace.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0006_experiments.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "google-test-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -273,6 +274,8 @@ test("Gmail sending: rejects multiple recipients and header injection before con
 test("Gmail tracked send: sends one recipient, hashes tracking tokens, and records only an estimated open", async () => {
   await seedGoogle();
   const cookie = await adminCookie();
+  const started = await post("/api/admin/experiments", { name: "Subject test", hypothesis: "A direct subject earns more replies." }, { headers: { Cookie: cookie } });
+  assert.equal(started.response.status, 200);
   let rawMessage = "";
   googleHandler = async (url, init = {}) => {
     if (url.pathname.endsWith("/messages/send")) {
@@ -284,6 +287,7 @@ test("Gmail tracked send: sends one recipient, hashes tracking tokens, and recor
   };
   const result = await post("/api/admin/emails", {
     to: "person@example.org", subject: "A thoughtful hello", body: "Would you have a few minutes to talk?",
+    experimentId: started.body.id, experimentVariant: "A",
   }, { headers: { Cookie: cookie } });
   assert.equal(result.response.status, 201);
   assert.match(rawMessage, /List-Unsubscribe-Post: List-Unsubscribe=One-Click/);
@@ -291,8 +295,10 @@ test("Gmail tracked send: sends one recipient, hashes tracking tokens, and recor
   const htmlBody = Buffer.from(htmlEncoded, "base64").toString("utf8");
   const tracking = htmlBody.match(/src="https:\/\/ping\.test\/api\/track\/open\/([A-Za-z0-9_-]+)\?t=([A-Za-z0-9_-]+)"/);
   assert.ok(tracking);
-  const record = db.sqlite.prepare("SELECT tracking_token_hash, opened_at, send_state FROM outreach_emails WHERE id=?").get(result.body.id);
+  const record = db.sqlite.prepare("SELECT tracking_token_hash, opened_at, send_state, experiment_id, experiment_variant FROM outreach_emails WHERE id=?").get(result.body.id);
   assert.equal(record.send_state, "sent");
+  assert.equal(record.experiment_id, started.body.id);
+  assert.equal(record.experiment_variant, "A");
   assert.equal(record.opened_at, null);
   assert.equal(record.tracking_token_hash, hex(await sha256(tracking[2])));
   assert.notEqual(record.tracking_token_hash, tracking[2]);
@@ -308,6 +314,7 @@ test("Gmail tracked send: sends one recipient, hashes tracking tokens, and recor
   const visible = await call("/api/admin/emails", { headers: { Cookie: cookie } });
   assert.equal(visible.body.emails[0].openedAt, fixedNow);
   assert.equal(visible.body.emails[0].tracked, true);
+  assert.equal(visible.body.emails[0].experimentVariant, "A");
   assert.equal(JSON.stringify(visible.body).includes(tracking[2]), false);
   Date.now = () => (fixedNow + 600) * 1000;
   await call("/api/track/open/" + tracking[1] + "?t=" + tracking[2]);

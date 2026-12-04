@@ -12,6 +12,7 @@ Each installation runs in its owner's Cloudflare account, uses a private D1 data
 - Checks Google Calendar free/busy before offering or confirming booking times.
 - Adds a private event to the host's primary calendar and emails the guest an invitation. For video meetings, PING asks Google Calendar to create a Meet link.
 - Provides guest rescheduling and cancellation, manual busy blocks, private meeting notes, and simple booking outcomes.
+- Provides a simple two-version email experiment: randomly split active contacts, review the assigned drafts, then compare sent, estimated-open, and reply counts. It reports directional counts, not a statistically proven winner.
 - Encrypts Google tokens, email summaries, and Calendar busy windows in D1. Browser screens never receive Google access or refresh tokens.
 - Keeps each deployment to one owner and one connected Google account at a time. Switching accounts clears the old mail and calendar cache; do-not-contact entries are retained.
 

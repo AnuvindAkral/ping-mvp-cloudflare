@@ -12,6 +12,7 @@ import {
   sha256,
   unseal,
 } from "./google-crypto.js";
+import { validateExperimentTag } from "./experiments.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -171,7 +172,7 @@ export async function syncSentPage(env, pageToken = "") {
 export async function listSentMail(db, env, limit = 100) {
   const safeLimit = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 100, 100));
   const rows = await db.prepare(
-    "SELECT id, thread_id, sent_at, source, summary_ciphertext, tracking_token_hash, opened_at, replied_at "
+    "SELECT id, thread_id, sent_at, source, summary_ciphertext, tracking_token_hash, opened_at, replied_at, experiment_id, experiment_variant "
     + "FROM outreach_emails WHERE send_state = 'sent' ORDER BY sent_at DESC, id DESC LIMIT ?",
   ).bind(safeLimit).all();
   const emails = [];
@@ -189,6 +190,8 @@ export async function listSentMail(db, env, limit = 100) {
       tracked: Boolean(row.tracking_token_hash),
       openedAt: row.opened_at || null,
       repliedAt: row.replied_at || null,
+      experimentId: row.experiment_id || null,
+      experimentVariant: row.experiment_variant || null,
     });
   }
   return emails;
@@ -320,6 +323,7 @@ export async function sendTrackedEmail(request, env, body) {
   }
   const account = await accountRow(env.DB);
   if (!account) fail(409, "Connect Gmail before sending.");
+  const experiment = await validateExperimentTag(env, body.experimentId, body.experimentVariant);
   const normalized = body.to.trim().toLowerCase();
   const recipientHash = hex(await hashRecipient(env, normalized));
   const suppressed = await env.DB.prepare("SELECT 1 AS found FROM email_suppressions WHERE email_hash = ?")
@@ -344,9 +348,9 @@ export async function sendTrackedEmail(request, env, body) {
   });
   await env.DB.prepare(
     "INSERT INTO outreach_emails (id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, "
-    + "tracking_token_hash, opened_at, replied_at, send_state, created) "
-    + "VALUES (?, ?, ?, ?, 'ping', ?, ?, NULL, NULL, 'sending', ?)",
-  ).bind(id, "pending-" + id, id, now, summaryCiphertext, trackingHash, now).run();
+    + "tracking_token_hash, opened_at, replied_at, send_state, created, experiment_id, experiment_variant) "
+    + "VALUES (?, ?, ?, ?, 'ping', ?, ?, NULL, NULL, 'sending', ?, ?, ?)",
+  ).bind(id, "pending-" + id, id, now, summaryCiphertext, trackingHash, now, experiment.id, experiment.variant).run();
   await env.DB.prepare(
     "INSERT INTO unsubscribe_tokens (token_hash, email_hash, created, used) VALUES (?, ?, ?, 0)",
   ).bind(unsubscribeHash, recipientHash, now).run();

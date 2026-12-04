@@ -14,7 +14,7 @@ let cookie;
 
 beforeEach(async () => {
   sqlite = new DatabaseSync(":memory:");
-  for (const name of ["0001_init", "0002_outreach", "0003_sync_cursor", "0004_workspace"]) {
+  for (const name of ["0001_init", "0002_outreach", "0003_sync_cursor", "0004_workspace", "0006_experiments"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   env = {
@@ -120,6 +120,23 @@ test("unfinished drafts persist encrypted, can be revised, and can be deleted", 
   assert.equal((await call("/api/admin/drafts")).body.drafts[0].body, "Would Tuesday work?");
   assert.equal((await call("/api/admin/drafts/delete", { id })).response.status, 200);
   assert.deepEqual((await call("/api/admin/drafts")).body.drafts, []);
+});
+
+test("A/B tests persist encrypted hypotheses, assign draft variants, and expose directional results", async () => {
+  const started = await call("/api/admin/experiments", { name: "Opening line", hypothesis: "A specific opening gets more replies." });
+  assert.equal(started.response.status, 200);
+  const draft = await call("/api/admin/drafts", {
+    to: contactInput.email, subject: "A version", body: "A short note.",
+    experimentId: started.body.id, experimentVariant: "B",
+  });
+  assert.equal(draft.response.status, 200);
+  assert.equal(draft.body.draft.experimentVariant, "B");
+  assert.equal((await call("/api/admin/experiments")).body.experiments[0].variants.B.sent, 0);
+  const raw = sqlite.prepare("SELECT details_ciphertext FROM outreach_experiments WHERE id = ?").get(started.body.id);
+  assert.equal(JSON.stringify(raw).includes(started.body.hypothesis), false);
+  const complete = await call("/api/admin/experiments/complete", { id: started.body.id });
+  assert.equal(complete.body.status, "complete");
+  assert.equal((await call("/api/admin/drafts", { to: contactInput.email, subject: "Late", body: "Later", experimentId: started.body.id, experimentVariant: "A" })).response.status, 409);
 });
 
 test("draft validation rejects header injection, empty content, and missing record updates", async () => {

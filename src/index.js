@@ -4,6 +4,7 @@ import { createGmailDraft } from "./google-mail.js";
 import { archiveContact, deleteContact, deleteDraft, exportWorkspace, listContacts, listDrafts, outreachSummary, saveContact, saveDraft } from "./outreach-workspace.js";
 import { handleUnsubscribe, listPendingSends, listSentMail, recordOpenPixel, sendTrackedEmail, sentMailDetail, suppressEmail, syncRecentSentMail, syncSentPage } from "./google-mail.js";
 import { calendarBusyForDay, calendarBusyForRange, listCalendarEvents, syncBookingCalendarEvent, updateBookingCalendarEvent, deleteBookingCalendarEvent } from "./google-calendar.js";
+import { completeExperiment, createExperiment, listExperiments } from "./experiments.js";
 
 const DEFAULT = Object.freeze({
   hostName: "PING host",
@@ -598,7 +599,7 @@ async function addBlock(env, body) {
 }
 
 async function adminDashboard(env) {
-  const [snapshot, bookings, blocks, messages, outcomes, google, emails, pendingSends, contacts, drafts] = await Promise.all([
+  const [snapshot, bookings, blocks, messages, outcomes, google, emails, pendingSends, contacts, drafts, experiments] = await Promise.all([
     settingsSnapshot(env.DB),
     env.DB.prepare("SELECT id, start, end, kind, channel, name, email, notes, status, calendar_event_id, calendar_sync_status FROM bookings ORDER BY start").all(),
     env.DB.prepare("SELECT id, start, end, label FROM blocks ORDER BY start").all(),
@@ -609,6 +610,7 @@ async function adminDashboard(env) {
     listPendingSends(env.DB, env),
     listContacts(env),
     listDrafts(env),
+    listExperiments(env),
   ]);
   let calendarEvents = [];
   let calendarError = false;
@@ -633,6 +635,7 @@ async function adminDashboard(env) {
     calendarError,
     contacts,
     drafts,
+    experiments,
     outreachSummary: outreachSummary(contacts, drafts),
   };
 }
@@ -642,6 +645,8 @@ async function adminPost(env, path, body, request, context, sessionHash) {
   if (path === "/api/admin/contacts/archive") return archiveContact(env, body);
   if (path === "/api/admin/contacts/delete") return deleteContact(env, body);
   if (path === "/api/admin/drafts") return saveDraft(env, body);
+  if (path === "/api/admin/experiments") return createExperiment(env, body);
+  if (path === "/api/admin/experiments/complete") return completeExperiment(env, body);
   if (path === "/api/admin/google/drafts") return createGmailDraft(env, body);
   if (path === "/api/admin/drafts/delete") return deleteDraft(env, body);
   if (path === "/api/admin/google/connect") return startGoogleOAuth(request, env, sessionHash);
@@ -770,6 +775,7 @@ async function routeApi(request, env, url, context) {
       if (path === "/api/admin/dashboard") return json(await adminDashboard(env));
       if (path === "/api/admin/contacts") return json({ contacts: await listContacts(env) });
       if (path === "/api/admin/drafts") return json({ drafts: await listDrafts(env) });
+      if (path === "/api/admin/experiments") return json({ experiments: await listExperiments(env) });
       if (path === "/api/admin/workspace/export") return json(await exportWorkspace(env));
       if (path === "/api/admin/google/status") return json(await googleStatus(env.DB, env));
       if (path === "/api/admin/emails") return json({ emails: await listSentMail(env.DB, env, 100) });
