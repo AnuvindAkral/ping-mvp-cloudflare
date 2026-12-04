@@ -8,8 +8,8 @@ import { completeExperiment, createExperiment, listExperiments } from "./experim
 
 const DEFAULT = Object.freeze({
   hostName: "PING host",
-  pageTitle: "Choose a time to meet.",
-  pageIntro: "Pick an opening that suits you. Your calendar invitation will arrive by email.",
+  pageTitle: "Choose a time that works for you.",
+  pageIntro: "Pick a quick chat, a work conversation, an ideas session, or coffee. I’ll send the calendar invite to your email.",
   zone: "Asia/Kolkata",
   // JavaScript's Sunday-first weekday numbering: 0=Sun … 6=Sat.
   // The UI uses the same order so availability cannot silently shift by a day.

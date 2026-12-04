@@ -285,6 +285,7 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .guest-host { margin: 0 0 var(--guest-space-4); color: var(--guest-ink); font-size: 15px; font-weight: 500; line-height: 1.4; }
 .guest-story h1 { max-width: 13ch; margin: 0 0 var(--guest-space-4); color: var(--guest-ink); font-size: clamp(36px, 4.4vw, 58px); font-weight: 500; letter-spacing: -.045em; line-height: 1.08; text-wrap: balance; hyphens: auto; }
 .guest-story-copy > p:last-child { max-width: 42ch; margin: 0; color: var(--guest-muted); font-size: 15px; line-height: 1.65; }
+.guest-story-art { display: block; width: 100%; max-width: 480px; aspect-ratio: 1.5; margin: clamp(26px, 4vw, 44px) 0 0; object-fit: cover; object-position: 68% 58%; border-radius: 18px; }
 .booking-card { min-width: 0; padding: clamp(20px, 3.2vw, 36px); color: var(--guest-ink); background: var(--guest-white); border: 1px solid oklch(25% .035 250 / 12%); border-radius: 20px; box-shadow: 0 16px 40px oklch(25% .035 250 / 7%); }
 .booking-topline { display: flex; min-height: 28px; align-items: center; justify-content: flex-end; gap: 12px; }
 .quiet-label { flex: 0 0 auto; color: var(--guest-muted); font-size: 12px; line-height: 1.35; }
@@ -385,6 +386,7 @@ sub, sup { line-height: 0; }
   .guest-story { padding: 0 2px; }
   .guest-story h1 { max-width: 16ch; font-size: clamp(34px, 9vw, 48px); }
   .guest-story-copy > p:last-child { max-width: 48ch; font-size: 14px; }
+  .guest-story-art { max-width: none; aspect-ratio: 2.3; margin-top: 18px; border-radius: 13px; object-position: 68% 60%; }
   .booking-card { padding: 20px 16px; border-radius: 16px; }
   .booking-progress { gap: 8px; margin: 20px 0 24px; }
   .booking-progress li { font-size: 11px; }

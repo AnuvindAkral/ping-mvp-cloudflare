@@ -136,10 +136,16 @@ async function publicPage() {
   const storyCopy = el("div", undefined, "guest-story-copy");
   add(storyCopy,
     el("p", hostName, "guest-host"),
-    el("h1", info.pageTitle || "Choose a time to meet."),
-    el("p", info.pageIntro || "Pick an opening that suits you. Your calendar invitation will arrive by email."),
+    el("h1", info.pageTitle || "Choose a time that works for you."),
+    el("p", info.pageIntro || "Pick a quick chat, a work conversation, an ideas session, or coffee. I’ll send the calendar invite to your email."),
   );
   add(intro, storyCopy);
+  const storyImage = el("img", undefined, "guest-story-art");
+  storyImage.src = "/booking-cafe.webp";
+  storyImage.alt = "A sunny café table with coffee and an open notebook showing a route.";
+  storyImage.loading = "lazy";
+  storyImage.decoding = "async";
+  add(intro, storyImage);
 
   let kind = null;
   let chosen = null;
