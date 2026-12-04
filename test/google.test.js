@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test, { afterEach, beforeEach } from "node:test";
 import worker from "../src/index.js";
+import { emailHistoryCsv } from "../public/email-history-csv.js";
 import { GoogleError, googleJsonWithToken, hashRecipient, hex, seal, sha256 } from "../src/google-crypto.js";
 import { plainTextFromPayload, syncRecentSentMail } from "../src/google-mail.js";
 
@@ -11,7 +12,12 @@ const migrations = [
   readFileSync(new URL("../migrations/0002_outreach.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0003_sync_cursor.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0004_workspace.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0005_scheduling_defaults.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0006_experiments.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0007_booking_notifications.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0008_guest_booking_details.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "google-test-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -63,6 +69,9 @@ beforeEach(() => {
   googleHandler = async () => Response.json({});
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
+    if (url.origin === "https://cloudflare-dns.com") {
+      return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mx.example.org." }] });
+    }
     if (url.origin === "https://challenges.cloudflare.com") {
       const params = new URLSearchParams(init.body);
       const token = params.get("response");
@@ -94,7 +103,7 @@ function request(path, { method = "GET", body, headers = {}, origin = "https://p
 }
 
 async function call(path, options = {}) {
-  const response = await worker.fetch(request(path, options), env);
+  const response = await worker.fetch(request(path, options), env, options.context);
   const body = response.status === 204 ? null : await response.json().catch(() => ({}));
   return { response, body };
 }
@@ -315,11 +324,122 @@ test("Gmail tracked send: sends one recipient, hashes tracking tokens, and recor
   assert.equal(visible.body.emails[0].openedAt, fixedNow);
   assert.equal(visible.body.emails[0].tracked, true);
   assert.equal(visible.body.emails[0].experimentVariant, "A");
+  assert.deepEqual(visible.body.stats, { sent: 1, tracked: 1, opened: 1 });
   assert.equal(JSON.stringify(visible.body).includes(tracking[2]), false);
+  const exported = await call("/api/admin/emails/export", { headers: { Cookie: cookie } });
+  assert.equal(exported.body.emails[0].content, "Would you have a few minutes to talk?");
+  assert.equal(exported.body.emails[0].contentType, "full");
+  assert.deepEqual(exported.body.stats, { sent: 1, tracked: 1, opened: 1 });
   Date.now = () => (fixedNow + 600) * 1000;
   await call("/api/track/open/" + tracking[1] + "?t=" + tracking[2]);
   assert.equal(db.sqlite.prepare("SELECT opened_at FROM outreach_emails WHERE id=?").get(result.body.id).opened_at, firstOpen);
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM pragma_table_info('outreach_emails') WHERE name IN ('ip','user_agent')").get().n, 0);
+});
+
+test("Gmail tracked draft: saves a per-draft pixel and reconciles Gmail Sent plus an early open", async () => {
+  await seedGoogle();
+  const cookie = await adminCookie();
+  let rawMessage = "";
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname === "/gmail/v1/users/me/drafts" && init.method === "POST") {
+      rawMessage = Buffer.from(JSON.parse(init.body).message.raw, "base64url").toString("utf8");
+      return Response.json({ id: "draft-123" });
+    }
+    if (url.pathname.endsWith("/users/me/messages") && url.searchParams.get("q")?.startsWith("in:sent")) {
+      return Response.json({ messages: [{ id: "sent-from-draft", threadId: "thread-from-draft" }] });
+    }
+    if (url.pathname.endsWith("/users/me/messages/sent-from-draft") && url.searchParams.get("format") === "full") {
+      const htmlEncoded = rawMessage.split(/Content-Transfer-Encoding: base64\r\n\r\n/)[2].split(/\r\n--ping_/)[0].replace(/\s/g, "");
+      return Response.json({ id: "sent-from-draft", threadId: "thread-from-draft", internalDate: String(fixedNow * 1000), snippet: "Hello from PING", payload: {
+        mimeType: "multipart/alternative",
+        headers: [{ name: "From", value: "owner@example.org" }, { name: "To", value: "person@example.org" }, { name: "Subject", value: "A tracked Gmail draft" }],
+        parts: [{ mimeType: "text/html", body: { data: Buffer.from(htmlEncoded, "base64").toString("base64url") } }],
+      } });
+    }
+    if (url.pathname.endsWith("/users/me/messages/sent-from-draft")) {
+      return Response.json({ id: "sent-from-draft", threadId: "thread-from-draft", internalDate: String(fixedNow * 1000), snippet: "Hello from PING", payload: {
+        headers: [{ name: "From", value: "owner@example.org" }, { name: "To", value: "person@example.org" }, { name: "Subject", value: "A tracked Gmail draft" }],
+      } });
+    }
+    if (url.pathname.endsWith("/users/me/threads/thread-from-draft")) return Response.json({ messages: [{ labelIds: ["SENT"], internalDate: String(fixedNow * 1000) }] });
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  const draft = await post("/api/admin/google/drafts", {
+    to: "person@example.org", subject: "A tracked Gmail draft", body: "Hello from PING",
+  }, { headers: { Cookie: cookie } });
+  assert.equal(draft.response.status, 200);
+  assert.equal(draft.body.tracked, true);
+  const encodedHtml = rawMessage.split(/Content-Transfer-Encoding: base64\r\n\r\n/)[2].split(/\r\n--ping_/)[0].replace(/\s/g, "");
+  const html = Buffer.from(encodedHtml, "base64").toString("utf8");
+  const marker = html.match(/src="https:\/\/ping\.test\/api\/track\/open\/([A-Za-z0-9_-]+)\?t=([A-Za-z0-9_-]+)"/);
+  assert.ok(marker);
+  const draftRow = db.sqlite.prepare("SELECT id, tracking_token_hash, opened_at FROM tracked_gmail_drafts").get();
+  assert.equal(draftRow.id, marker[1]);
+  assert.equal(draftRow.tracking_token_hash, hex(await sha256(marker[2])));
+  const background = [];
+  await call(`/api/track/open/${marker[1]}?t=${marker[2]}`, { context: { waitUntil: (promise) => background.push(promise) } });
+  await Promise.all(background);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM tracked_gmail_drafts").get().n, 0);
+  const openedBeforeManualSync = db.sqlite.prepare("SELECT source, opened_at FROM outreach_emails WHERE gmail_message_id='sent-from-draft'").get();
+  assert.equal(openedBeforeManualSync.source, "ping");
+  assert.equal(openedBeforeManualSync.opened_at, fixedNow);
+
+  const sync = await post("/api/admin/google/sync-recent", {}, { headers: { Cookie: cookie } });
+  assert.equal(sync.response.status, 200);
+  const sent = db.sqlite.prepare("SELECT source, tracking_token_hash, opened_at, send_state FROM outreach_emails WHERE gmail_message_id='sent-from-draft'").get();
+  assert.equal(sent.source, "ping");
+  assert.equal(sent.tracking_token_hash, draftRow.tracking_token_hash);
+  assert.equal(sent.opened_at, fixedNow);
+  assert.equal(sent.send_state, "sent");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM tracked_gmail_drafts").get().n, 0);
+});
+
+test("Gmail tracked draft batch: allows up to 30 and rejects larger batches before contacting Google", async () => {
+  await seedGoogle();
+  const cookie = await adminCookie();
+  let requests = 0;
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname.endsWith("/users/me/drafts") && init.method === "POST") {
+      requests += 1;
+      return Response.json({ id: "batch-draft-" + requests });
+    }
+    throw new Error("Unexpected Google request.");
+  };
+  const baseDraft = { to: "person@example.org", subject: "Hello {{name}}", body: "Hi {{name}}" };
+  const tooMany = await post("/api/admin/google/draft-batch", { drafts: Array.from({ length: 31 }, () => baseDraft) }, { headers: { Cookie: cookie } });
+  assert.equal(tooMany.response.status, 400);
+  assert.equal(requests, 0);
+  const drafts = Array.from({ length: 30 }, (_, index) => ({ ...baseDraft, to: `person${index + 1}@example.org` }));
+  const batch = await post("/api/admin/google/draft-batch", { drafts }, { headers: { Cookie: cookie } });
+  assert.equal(batch.response.status, 200);
+  assert.equal(batch.body.created.length, 30);
+  assert.equal(batch.body.failed.length, 0);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM tracked_gmail_drafts").get().n, 30);
+  assert.equal(requests, 30);
+});
+
+test("email history export fetches full Gmail content for imported messages", async () => {
+  await seedGoogle();
+  const cookie = await adminCookie();
+  const summary = await seal(env, { from: "owner@example.org", to: "person@example.org", subject: "Imported note", snippet: "Preview only" });
+  await db.prepare(
+    "INSERT INTO outreach_emails (id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, send_state, created) VALUES (?, ?, ?, ?, 'gmail', ?, 'sent', ?)",
+  ).bind("imported-message-1234567890", "gmail-imported-full", "thread-imported-full", fixedNow, summary, fixedNow).run();
+  googleHandler = async (url) => {
+    if (url.pathname.endsWith("/users/me/messages/gmail-imported-full") && url.searchParams.get("format") === "full") {
+      return Response.json({ payload: { mimeType: "text/plain", body: { data: Buffer.from("Complete imported email body.").toString("base64url") } } });
+    }
+    throw new Error("Unexpected Google request.");
+  };
+  const exported = await call("/api/admin/emails/export", { headers: { Cookie: cookie } });
+  assert.equal(exported.body.emails[0].content, "Complete imported email body.");
+  assert.equal(exported.body.emails[0].contentType, "full");
+});
+
+test("email CSV export quotes fields and prevents spreadsheet formula execution", () => {
+  const csv = emailHistoryCsv([{ subject: "  =HYPERLINK(\"https://bad.test\")", content: "line one, \"quoted\"\nline two", tracked: true }]);
+  assert.match(csv, /"'  =HYPERLINK\(""https:\/\/bad\.test""\)"/);
+  assert.match(csv, /"line one, ""quoted""\nline two"/);
 });
 
 test("Unsubscribe: GET is read-only, one-click POST suppresses future mail, and email hashes are keyed", async () => {
@@ -410,7 +530,7 @@ test("Calendar cancellation: failed deletion remains retryable and a missing eve
   assert.equal(inserted.body.calendarSync, "synced");
   assert.equal(calendarInvite.body.attendees[0].email, "guest@example.org");
   assert.equal(calendarInvite.body.conferenceData.createRequest.conferenceSolutionKey.type, "hangoutsMeet");
-  assert.match(calendarInvite.body.description, /Thank you for booking a meeting with me/);
+  assert.match(calendarInvite.body.description, /Meeting between Calendar Guest and/);
   assert.match(calendarInvite.body.description, /Reschedule or cancel: https:\/\/ping\.test\/manage#/);
   assert.equal(calendarInvite.url.searchParams.get("sendUpdates"), "all");
   assert.equal(calendarInvite.url.searchParams.get("conferenceDataVersion"), "1");

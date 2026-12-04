@@ -20,6 +20,7 @@
   text-rendering: optimizeLegibility;
 }
 * { box-sizing: border-box; }
+html, body { overflow-x: clip; }
 body { margin: 0; min-width: 320px; background: var(--paper); }
 header, footer { max-width: 1260px; margin: auto; padding: 20px 30px; display: flex; justify-content: space-between; align-items: center; }
 header { min-height: 76px; border-bottom: 1px solid var(--line); }
@@ -331,8 +332,17 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .guest-details { margin-top: 24px; padding-top: 24px; border-top: 1px solid oklch(25% .035 250 / 12%); }
 .guest-details[hidden], .booking-progress[hidden], .booking-step[hidden], .note-instead[hidden] { display: none; }
 .details-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.booking-card label { margin: 0 0 12px; color: var(--guest-ink); font-size: 13px; font-weight: 500; line-height: 1.4; }
-.booking-card input, .booking-card textarea { min-height: 46px; margin-top: 6px; padding: 10px 11px; font-size: 16px; }
+.booking-card label { display: grid; gap: var(--guest-space-2); margin: 0 0 12px; color: var(--guest-ink); font-size: 13px; font-weight: 500; line-height: 1.4; }
+.booking-card input, .booking-card textarea { display: block; min-height: 46px; margin-top: 0; padding: 10px 11px; font-size: 16px; }
+.booking-card input.email-invalid { border-color: oklch(53% .16 27 / 72%); }
+.booking-card input.email-valid { border-color: oklch(48% .11 150 / 58%); }
+.email-status { min-height: 19px; margin: 0; color: var(--guest-muted); font-size: 12px; font-weight: 400; line-height: 1.45; }
+.email-status[data-state="invalid"], .email-status[data-state="no-route"], .email-status[data-state="unavailable"] { color: oklch(48% .16 27); }
+.email-status[data-state="valid"] { color: oklch(43% .11 150); }
+.email-status[data-state="routable"] { color: oklch(43% .11 150); }
+.email-retry { min-height: 34px; margin: 0 0 8px; padding: 5px 8px; color: var(--guest-accent-dark); background: transparent; border-color: transparent; text-decoration: underline; text-underline-offset: .18em; }
+.email-retry[hidden] { display: none; }
+.email-hint { margin: 0 0 12px; }
 .booking-card textarea { min-height: 84px; }
 .optional-note { margin: 0 0 13px; }
 .optional-note summary { display: inline-flex; align-items: center; min-height: 40px; color: var(--guest-accent-dark); cursor: pointer; font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: .2em; }
@@ -368,7 +378,7 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .guest-app { min-height: 100dvh; }
 sub, sup { line-height: 0; }
 @supports (text-box-trim: trim-both) {
-  .guest-app .logo, .guest-app h1, .guest-app h2, .guest-app button, .guest-app label { text-box-trim: trim-both; }
+  .guest-app .logo, .guest-app h1, .guest-app h2, .guest-app button { text-box-trim: trim-both; }
 }
 @media (hover: hover) and (pointer: fine) {
   .guest-app button:not(:disabled):hover { background-color: var(--guest-paper); border-color: var(--guest-accent); }
@@ -403,4 +413,16 @@ sub, sup { line-height: 0; }
 @media (max-width: 380px) {
   .booking-card .guest-slots, .manage-card .manage-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .booking-progress { gap: 6px; }
+}
+
+.booking-card .details-fields { gap: var(--guest-space-3) var(--guest-space-4); }
+.booking-card .details-fields > label { margin: 0; }
+.booking-card .email-hint { margin: var(--guest-space-2) 0 var(--guest-space-5); }
+.booking-card .details-fields > label > .email-hint { margin: 0; font-weight: 400; }
+.booking-card .details-fields > label > .email-retry { justify-self: start; margin: 0; }
+.booking-card .guest-details > .primary { min-width: 190px; margin-top: var(--guest-space-2); }
+.booking-card .guest-details > .consent-note { max-width: 56ch; margin: var(--guest-space-3) 0 0; }
+@media (max-width: 700px) {
+  .booking-card .details-fields { grid-template-columns: 1fr; gap: var(--guest-space-2); }
+  .booking-card .guest-details > .primary { width: 100%; }
 }

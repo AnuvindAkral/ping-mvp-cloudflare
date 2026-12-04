@@ -22,13 +22,16 @@
         <p>This is a self-hosted PING page. The person who runs this instance controls the booking, messages, Google connection, and Cloudflare database. Send a note through the booking page if you have a question about this instance.</p>
 
         <h2>Information you provide</h2>
-        <p>If you book a time or send a note, your name, email address, selected time, meeting format, and any message you enter are stored in the host’s private PING database. The host can use them to arrange and manage the conversation.</p>
+        <p>If you book a time or send a note, your name, email address, selected time, meeting format, meeting title, agenda, and any link or coffee location you provide are stored in the host’s private PING database. The host can use them to arrange and manage the conversation.</p>
+
+        <h2>Booking email</h2>
+        <p>PING checks the email format, then checks public mail-routing DNS for the domain after the @ sign. Only that domain is queried through Cloudflare’s DNS resolver; PING does not send the full address to the resolver or store the lookup. This can catch many domain typos, but cannot confirm that the individual inbox exists. After booking, PING sends a Google Calendar invitation and meeting updates to the address. There is no code to enter or calendar file to download. The server limits each address to two upcoming bookings.</p>
 
         <h2>Google Calendar</h2>
         <p>If the host connects Google Calendar, PING checks free/busy times before showing or confirming a booking. A confirmed booking creates a private event on the host’s primary calendar and sends an invitation to the email address you provided. PING does not access your Google account. Your calendar decides whether to add the invitation automatically.</p>
 
         <h2>Email tracking</h2>
-        <p>Messages sent through PING include an open-tracking image. A request for that image may be recorded as an estimated open. Email apps can block, cache, or prefetch images, so the estimate may be missing or inaccurate. Imported email history is not open-tracked.</p>
+        <p>Messages sent through PING, including tracked drafts prepared in PING and sent from Gmail, include a small open-tracking image. PING records the time of the first image request as an estimated open. Email apps can block, cache, or prefetch images, so the estimate may be missing or inaccurate and does not show how long someone read the message. Imported email history is not open-tracked.</p>
 
         <h2>Service providers</h2>
         <p>Cloudflare hosts this page, protects public forms with Turnstile, and stores the host’s database. Google processes the host’s Gmail and Calendar requests when the host connects a Google account. If you allow it in Privacy choices, Cloudflare Web Analytics receives page-load performance measurements. Cloudflare says this service does not use personal data or track visitors across sites. Analytics stays off unless you opt in; you can change your choice from the page footer.</p>

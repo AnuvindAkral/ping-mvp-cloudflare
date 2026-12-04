@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => ({
     assets: {
       htmlHandling: "auto-trailing-slash",
       notFoundHandling: "404-page",
-      runWorkerFirst: ["/api/*", "/unsubscribe/*", "/healthz", "/robots.txt", "/sitemap.xml"],
+      runWorkerFirst: ["/api/*", "/unsubscribe/*", "/healthz", "/robots.txt", "/sitemap.xml", "/admin", "/admin/*", "/manage", "/manage/*"],
     },
     observability: { enabled: false },
     env: {

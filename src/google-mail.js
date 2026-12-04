@@ -197,6 +197,66 @@ export async function listSentMail(db, env, limit = 100) {
   return emails;
 }
 
+export async function emailSummary(db) {
+  const row = await db.prepare(
+    "SELECT COUNT(*) AS sent, SUM(CASE WHEN tracking_token_hash IS NOT NULL THEN 1 ELSE 0 END) AS tracked, "
+    + "SUM(CASE WHEN opened_at IS NOT NULL THEN 1 ELSE 0 END) AS opened FROM outreach_emails WHERE send_state = 'sent'",
+  ).first();
+  return { sent: Number(row?.sent || 0), tracked: Number(row?.tracked || 0), opened: Number(row?.opened || 0) };
+}
+
+export async function exportSentMailPage(env, cursor = "") {
+  let boundary = null;
+  if (cursor) {
+    if (typeof cursor !== "string" || cursor.length > 256) fail(400, "Invalid export cursor.");
+    const bytes = fromB64url(cursor);
+    if (!bytes) fail(400, "Invalid export cursor.");
+    const value = decoder.decode(bytes);
+    const split = value.indexOf("\n");
+    const sentAt = Number(value.slice(0, split));
+    const id = value.slice(split + 1);
+    if (split < 1 || !Number.isSafeInteger(sentAt) || sentAt <= 0 || !/^[A-Za-z0-9_-]{16,80}$/.test(id)) fail(400, "Invalid export cursor.");
+    boundary = { sentAt, id };
+  }
+  const query = boundary
+    ? "SELECT id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, tracking_token_hash, opened_at, replied_at "
+      + "FROM outreach_emails WHERE send_state = 'sent' AND (sent_at < ? OR (sent_at = ? AND id < ?)) ORDER BY sent_at DESC, id DESC LIMIT 21"
+    : "SELECT id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, tracking_token_hash, opened_at, replied_at "
+      + "FROM outreach_emails WHERE send_state = 'sent' ORDER BY sent_at DESC, id DESC LIMIT 21";
+  const rows = boundary
+    ? await env.DB.prepare(query).bind(boundary.sentAt, boundary.sentAt, boundary.id).all()
+    : await env.DB.prepare(query).all();
+  const page = (rows.results || []).slice(0, 20);
+  const emails = [];
+  for (const row of page) {
+    const summary = await unseal(env, row.summary_ciphertext);
+    let content = summary.body || "";
+    let contentType = content ? "full" : "preview";
+    if (!content && row.gmail_message_id) {
+      try {
+        content = plainTextFromPayload((await fetchGmailMessage(env, row.gmail_message_id, "full")).payload).slice(0, 30000);
+        if (content) contentType = "full";
+      } catch { /* Keep the saved preview if Gmail is temporarily unavailable. */ }
+    }
+    emails.push({
+      sentAt: row.sent_at,
+      to: summary.to || "",
+      from: summary.from || "",
+      subject: summary.subject || "(no subject)",
+      content: content || summary.snippet || "",
+      contentType,
+      tracked: Boolean(row.tracking_token_hash),
+      openedAt: row.opened_at || null,
+      repliedAt: row.replied_at || null,
+    });
+  }
+  const last = page[page.length - 1];
+  const nextCursor = rows.results?.length > 20 && last
+    ? b64url(encoder.encode(String(last.sent_at) + "\n" + last.id))
+    : null;
+  return { emails, nextCursor, stats: await emailSummary(env.DB) };
+}
+
 export async function listPendingSends(db, env) {
   const rows = await db.prepare(
     "SELECT id, summary_ciphertext, created FROM outreach_emails "
@@ -299,17 +359,117 @@ function validEmail(value) {
     && /^[^\s<>@,;]+@[^\s<>@,;]+\.[^\s<>@,;]+$/.test(value);
 }
 
-export async function createGmailDraft(env, body) {
+async function createTrackedGmailDraft(env, body, request) {
   if (!validEmail(body.to)) fail(400, "Enter one valid recipient email.");
   if (typeof body.subject !== "string" || !body.subject.trim() || body.subject.length > 220 || /[\r\n]/.test(body.subject)) fail(400, "Enter a valid subject.");
   if (typeof body.body !== "string" || !body.body.trim() || body.body.length > 12000) fail(400, "Enter a message under 12,000 characters.");
-  if (/\{\{[^}]+\}\}/.test(body.subject + body.body)) fail(400, "Replace all template fields first.");
   const account = await accountRow(env.DB);
   if (!account) fail(409, "Connect Google first.");
-  const mime = ["To: " + body.to, "Subject: " + encodeMimeText(body.subject), "MIME-Version: 1.0", "Content-Type: text/plain; charset=UTF-8", "Content-Transfer-Encoding: base64", "", base64Lines(body.body)].join("\r\n");
+  const origin = request?.url;
+  let publicUrl;
+  try { publicUrl = new URL(origin); } catch { fail(503, "Tracked Gmail drafts need PING’s public HTTPS address. Deploy PING before creating one."); }
+  if (publicUrl.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(publicUrl.hostname)) {
+    fail(503, "Tracked Gmail drafts need PING’s public HTTPS address. Deploy PING before creating one.");
+  }
+  const id = randomId();
+  const token = b64url(randomBytes(32));
+  const tokenHash = hex(await sha256(token));
+  const openUrl = new URL("/api/track/open/" + id, publicUrl);
+  openUrl.searchParams.set("t", token);
+  const boundary = "ping_" + b64url(randomBytes(18));
+  const safeSubject = /^[\x20-\x7e]*$/.test(body.subject) ? body.subject : encodeMimeText(body.subject);
+  const htmlBody = "<div style=\"font-family:Arial,sans-serif;white-space:pre-wrap\">" + htmlEscape(body.body) + "</div>"
+    + "<img src=\"" + htmlEscape(openUrl.toString()) + "\" width=\"1\" height=\"1\" alt=\"\" style=\"display:none!important\">";
+  const mime = [
+    "To: " + body.to.trim(),
+    "Subject: " + safeSubject,
+    "MIME-Version: 1.0",
+    "Content-Type: multipart/alternative; boundary=\"" + boundary + "\"",
+    "",
+    "--" + boundary,
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    base64Lines(body.body),
+    "--" + boundary,
+    "Content-Type: text/html; charset=UTF-8",
+    "Content-Transfer-Encoding: base64",
+    "",
+    base64Lines(htmlBody),
+    "--" + boundary + "--",
+    "",
+  ].join("\r\n");
   const draft = await googleJson(env, GMAIL_API, "/users/me/drafts", { method: "POST", body: JSON.stringify({ message: { raw: b64url(encoder.encode(mime)) } }) });
   if (typeof draft.id !== "string") fail(502, "Google did not confirm draft creation. Check Gmail Drafts before retrying.");
-  return { id: draft.id, status: "drafted" };
+  const now = Math.floor(Date.now() / 1000);
+  const summaryCiphertext = await seal(env, {
+    from: account.email,
+    to: body.to.trim().toLowerCase(),
+    subject: body.subject.trim(),
+    snippet: body.body.trim().slice(0, 500),
+    body: body.body.trim(),
+  });
+  try {
+    await env.DB.prepare(
+      "INSERT INTO tracked_gmail_drafts (id, gmail_draft_id, tracking_token_hash, summary_ciphertext, created) VALUES (?, ?, ?, ?, ?)",
+    ).bind(id, draft.id, tokenHash, summaryCiphertext, now).run();
+  } catch {
+    fail(503, "Gmail created the draft, but PING could not register its tracking record. Do not send it as tracked; delete it or create a new draft after fixing the database.");
+  }
+  return { id: draft.id, status: "drafted", tracked: true };
+}
+
+export async function createGmailDraft(env, body, request) {
+  return createTrackedGmailDraft(env, body, request);
+}
+
+export async function createGmailDraftBatch(env, body, request) {
+  if (!Array.isArray(body.drafts) || body.drafts.length < 1 || body.drafts.length > 30) {
+    fail(400, "Prepare between 1 and 30 Gmail drafts at a time.");
+  }
+  const created = [];
+  const failed = [];
+  for (const [index, draft] of body.drafts.entries()) {
+    try {
+      const result = await createTrackedGmailDraft(env, draft, request);
+      created.push({ to: draft.to, id: result.id });
+    } catch (error) {
+      failed.push({ to: typeof draft?.to === "string" ? draft.to : "", message: error?.message || "Draft could not be created." });
+      if (error?.status >= 500) break;
+    }
+    if (index < body.drafts.length - 1 && failed.length) break;
+  }
+  return { created, failed, tracked: true };
+}
+
+function trackedMarker(payload) {
+  const stack = [{ part: payload, depth: 1 }];
+  let visited = 0;
+  while (stack.length && visited < MAX_MIME_PARTS) {
+    const { part, depth } = stack.pop();
+    if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+    visited += 1;
+    const encoded = typeof part.body?.data === "string" && part.body.data.length <= MAX_ENCODED_BODY_CHARS ? part.body.data : "";
+    const data = encoded ? decodeMessageData(encoded) : "";
+    const match = /\/api\/track\/open\/([A-Za-z0-9_-]{16,80})\?t=([A-Za-z0-9_-]{32,100})/.exec(data);
+    if (match) return { id: match[1], token: match[2] };
+    if (depth < MAX_MIME_DEPTH && Array.isArray(part.parts)) {
+      const remaining = MAX_MIME_PARTS - visited - stack.length;
+      const count = Math.min(part.parts.length, Math.max(0, remaining));
+      for (let index = count - 1; index >= 0; index -= 1) stack.push({ part: part.parts[index], depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+async function matchTrackedDraft(env, payload) {
+  const marker = trackedMarker(payload);
+  if (!marker) return null;
+  const draft = await env.DB.prepare(
+    "SELECT id, tracking_token_hash, summary_ciphertext FROM tracked_gmail_drafts WHERE id = ?",
+  ).bind(marker.id).first();
+  if (!draft || hex(await sha256(marker.token)) !== draft.tracking_token_hash) return null;
+  return draft;
 }
 
 export async function sendTrackedEmail(request, env, body) {
@@ -345,6 +505,7 @@ export async function sendTrackedEmail(request, env, body) {
     to: normalized,
     subject: body.subject.trim(),
     snippet: body.body.trim().slice(0, 500),
+    body: body.body.trim(),
   });
   await env.DB.prepare(
     "INSERT INTO outreach_emails (id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, "
@@ -383,6 +544,7 @@ export async function sendTrackedEmail(request, env, body) {
       to: normalized,
       subject: body.subject.trim(),
       snippet: body.body.trim().slice(0, 500),
+      body: body.body.trim(),
     });
     await env.DB.prepare(
       "UPDATE outreach_emails SET gmail_message_id = ?, thread_id = ?, summary_ciphertext = ?, sent_at = ?, send_state = 'sent' "
@@ -400,15 +562,23 @@ export async function sendTrackedEmail(request, env, body) {
   }
 }
 
-export async function recordOpenPixel(env, id, token, shouldRecord = true) {
+export async function recordOpenPixel(env, id, token, shouldRecord = true, onTrackedDraftOpen = null) {
   if (shouldRecord && typeof id === "string" && /^[A-Za-z0-9_-]{16,80}$/.test(id)
     && typeof token === "string" && /^[A-Za-z0-9_-]{32,100}$/.test(token)) {
     const tokenHash = hex(await sha256(token));
     const now = Math.floor(Date.now() / 1000);
-    await env.DB.prepare(
+    const result = await env.DB.prepare(
       "UPDATE outreach_emails SET opened_at = COALESCE(opened_at, ?) "
-      + "WHERE id = ? AND tracking_token_hash = ? AND source = 'ping' AND send_state = 'sent'",
+      + "WHERE id = ? AND tracking_token_hash = ? AND source = 'ping' AND send_state = 'sent' AND opened_at IS NULL",
     ).bind(now, id, tokenHash).run();
+    if (!Number(result?.meta?.changes || 0)) {
+      // A recipient can open a message before the 15-minute Gmail sync sees it.
+      // Queue the pixel time on its draft, then discard it if it predates sending.
+      const staged = await env.DB.prepare(
+        "UPDATE tracked_gmail_drafts SET opened_at = COALESCE(opened_at, ?) WHERE id = ? AND tracking_token_hash = ? AND opened_at IS NULL",
+      ).bind(now, id, tokenHash).run();
+      if (Number(staged?.meta?.changes || 0) > 0 && typeof onTrackedDraftOpen === "function") onTrackedDraftOpen();
+    }
   }
   const gif = Uint8Array.from(atob("R0lGODlhAQABAPAAAP///wAAACH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=="), (char) => char.charCodeAt(0));
   return new Response(gif, {
@@ -481,7 +651,13 @@ export async function suppressEmail(env, value) {
 export async function syncRecentSentMail(env) {
   const account = await accountRow(env.DB);
   if (!account) return { checked: 0, imported: 0 };
-  const params = new URLSearchParams({ q: "in:sent newer_than:30d", maxResults: "20" });
+  const trackedDraftRows = await env.DB.prepare(
+    "SELECT id, tracking_token_hash, summary_ciphertext, created, opened_at FROM tracked_gmail_drafts WHERE created >= ? ORDER BY created ASC LIMIT 100",
+  ).bind(Math.floor(Date.now() / 1000) - 90 * 86400).all();
+  const trackedDrafts = trackedDraftRows.results || [];
+  await env.DB.prepare("DELETE FROM tracked_gmail_drafts WHERE created < ?")
+    .bind(Math.floor(Date.now() / 1000) - 90 * 86400).run();
+  const params = new URLSearchParams({ q: "in:sent newer_than:30d", maxResults: "50" });
   if (account.recent_sync_cursor) params.set("pageToken", account.recent_sync_cursor);
   let page;
   try {
@@ -493,7 +669,7 @@ export async function syncRecentSentMail(env) {
   }
   let imported = 0;
   let checked = 0;
-  for (const item of (Array.isArray(page.messages) ? page.messages : []).slice(0, 20)) {
+  for (const item of (Array.isArray(page.messages) ? page.messages : []).slice(0, 50)) {
     if (!item || typeof item.id !== "string" || typeof item.threadId !== "string") continue;
     const row = await env.DB.prepare(
       "SELECT id FROM outreach_emails WHERE gmail_message_id = ?",
@@ -501,7 +677,35 @@ export async function syncRecentSentMail(env) {
     const message = await fetchGmailMessage(env, item.id, "metadata");
     const sentAt = Math.floor(Number(message.internalDate || 0) / 1000);
     const repliedAt = await threadReplyAt(env, message.threadId, sentAt);
-    if (!row && await storeGmailMessage(env, message, "gmail", repliedAt)) imported += 1;
+    let trackedDraft = null;
+    if (trackedDrafts.length && sentAt > 0 && trackedDrafts.some((draft) => Number(draft.created) <= sentAt)) {
+      const full = await fetchGmailMessage(env, item.id, "full");
+      const marker = await matchTrackedDraft(env, full.payload);
+      if (marker && Number(trackedDrafts.find((draft) => draft.id === marker.id)?.created) <= sentAt) {
+        trackedDraft = trackedDrafts.find((draft) => draft.id === marker.id) || null;
+        if (trackedDraft) {
+          const headers = full.payload?.headers || message.payload?.headers || [];
+          const summaryCiphertext = await seal(env, {
+            from: headerValue(headers, "From"),
+            to: headerValue(headers, "To"),
+            subject: headerValue(headers, "Subject") || "(no subject)",
+            snippet: typeof full.snippet === "string" ? full.snippet.slice(0, 500) : "",
+            body: plainTextFromPayload(full.payload).slice(0, 12000),
+          });
+          const openedAt = Number(trackedDraft.opened_at) >= sentAt ? trackedDraft.opened_at : null;
+          await env.DB.prepare(
+            "INSERT INTO outreach_emails (id, gmail_message_id, thread_id, sent_at, source, summary_ciphertext, tracking_token_hash, opened_at, replied_at, send_state, created) "
+            + "VALUES (?, ?, ?, ?, 'ping', ?, ?, ?, ?, 'sent', ?) "
+            + "ON CONFLICT(gmail_message_id) DO UPDATE SET thread_id = excluded.thread_id, sent_at = excluded.sent_at, "
+            + "source = 'ping', summary_ciphertext = excluded.summary_ciphertext, tracking_token_hash = excluded.tracking_token_hash, "
+            + "opened_at = COALESCE(outreach_emails.opened_at, excluded.opened_at), replied_at = COALESCE(outreach_emails.replied_at, excluded.replied_at)",
+          ).bind(trackedDraft.id, full.id, full.threadId, sentAt, summaryCiphertext, trackedDraft.tracking_token_hash, openedAt, repliedAt, Math.floor(Date.now() / 1000)).run();
+          await env.DB.prepare("DELETE FROM tracked_gmail_drafts WHERE id = ?").bind(trackedDraft.id).run();
+          if (!row) imported += 1;
+        }
+      }
+    }
+    if (!trackedDraft && !row && await storeGmailMessage(env, message, "gmail", repliedAt)) imported += 1;
     if (row && repliedAt) {
       await env.DB.prepare("UPDATE outreach_emails SET replied_at = COALESCE(replied_at, ?) WHERE id = ?")
         .bind(repliedAt, row.id).run();

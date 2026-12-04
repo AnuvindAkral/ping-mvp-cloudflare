@@ -96,11 +96,23 @@ export async function listCalendarEvents(env, days = 14) {
 }
 
 function bookingEventBody(booking, zone, createMeet = false) {
+  const agenda = typeof booking.agenda === "string" ? booking.agenda.trim().slice(0, 1500) : "";
+  const resource = typeof booking.resourceUrl === "string" ? booking.resourceUrl : "";
+  const place = typeof booking.locationLabel === "string" ? booking.locationLabel : "";
+  const placeUrl = typeof booking.locationUrl === "string" ? booking.locationUrl : "";
+  const title = typeof booking.meetingTitle === "string" && booking.meetingTitle.trim()
+      ? booking.meetingTitle.trim().slice(0, 120)
+      : "Meeting with " + String(booking.name || "Guest").slice(0, 80);
+  const description = [
+    `Meeting between ${String(booking.name || "Guest").slice(0, 100)} and ${String(booking.host_name || booking.hostName || "the PING host").slice(0, 100)}.`,
+    agenda ? `\nAgenda:\n${agenda}` : "",
+    resource ? `\nShared link or deck: ${resource}` : "",
+    placeUrl ? `\nGoogle Maps: ${placeUrl}` : "",
+    booking.manageUrl ? `\n\nReschedule or cancel: ${booking.manageUrl}` : "",
+  ].filter(Boolean).join("\n").slice(0, 8000);
   const body = {
-    summary: "Meeting with " + String(booking.name || "Guest").slice(0, 80),
-    description: booking.manageUrl
-      ? "Thank you for booking a meeting with me. This invitation contains the event details; accept it to add the meeting to your calendar.\n\nReschedule or cancel: " + booking.manageUrl
-      : "Scheduled through PING.",
+    summary: title,
+    description,
     start: { dateTime: new Date(booking.start * 1000).toISOString(), timeZone: zone },
     end: { dateTime: new Date(booking.end * 1000).toISOString(), timeZone: zone },
     attendees: [{ email: booking.email, displayName: String(booking.name || "").slice(0, 100) }],
@@ -109,6 +121,7 @@ function bookingEventBody(booking, zone, createMeet = false) {
     guestsCanModify: false,
     guestsCanSeeOtherGuests: false,
   };
+  if (place || placeUrl) body.location = (place || placeUrl).slice(0, 700);
   if (createMeet && booking.channel === "video") {
     body.conferenceData = {
       createRequest: {

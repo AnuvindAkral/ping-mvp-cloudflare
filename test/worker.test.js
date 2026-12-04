@@ -3,13 +3,19 @@ import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import test, { afterEach, beforeEach } from "node:test";
 import worker from "../src/index.js";
+import { unseal } from "../src/google-crypto.js";
 
 const migrations = [
   readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0002_outreach.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0003_sync_cursor.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0004_workspace.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0005_scheduling_defaults.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0006_experiments.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0007_booking_notifications.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0008_guest_booking_details.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "test-only-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -48,6 +54,7 @@ beforeEach(() => {
     APP_ENV: "production",
     DB: db,
     PING_ADMIN_PASSWORD: PASSWORD,
+    PING_DATA_ENCRYPTION_KEY: "ab".repeat(32),
     PING_TURNSTILE_SITE_KEY: "ping-production-site-key",
     PING_TURNSTILE_SECRET_KEY: "ping-production-secret-key",
     READ_LIMITER: { limit: async () => ({ success: true }) },
@@ -57,6 +64,9 @@ beforeEach(() => {
     EMAIL_LIMITER: { limit: async () => ({ success: true }) },
   };
   globalThis.fetch = async (input, init) => {
+    if (new URL(input).hostname === "cloudflare-dns.com") {
+      return Response.json({ Status: 0, Answer: [{ type: 15, data: "10 mx.example.org." }] });
+    }
     assert.equal(String(input), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
     const params = new URLSearchParams(init.body);
     const token = params.get("response");
@@ -132,13 +142,150 @@ test("notice: first availability respects the minimum notice", async () => {
   assert.ok(slots[0] >= fixedNow + 1800);
 });
 
-test("booking accepts normal capitalization, apostrophes, and Unicode names", async () => {
+test("booking accepts mixed-case email, apostrophes, and Unicode names", async () => {
   const slot = (await availableSlots())[0];
   const booking = await reserve(slot, { name: "O'Neill – Zoë", email: "Casey.Example@example.org" });
   assert.equal(booking.response.status, 200);
   const stored = db.sqlite.prepare("SELECT name, email FROM bookings WHERE id = ?").get(booking.body.id);
   assert.equal(stored.name, "O'Neill – Zoë");
-  assert.equal(stored.email, "Casey.Example@example.org");
+  assert.equal(stored.email, "casey.example@example.org");
+});
+
+test("guest can book directly with an email address and no confirmation-code step", async () => {
+  const result = await post("/api/book", bookingPayload((await availableSlots())[0]));
+  assert.equal(result.response.status, 200, JSON.stringify(result.body));
+  assert.equal(result.body.status, "booked");
+  const obsoleteRoute = await post("/api/verify-email", { email: "test@example.org", action: "send" });
+  assert.equal(obsoleteRoute.response.status, 404);
+});
+
+test("booking rejects an unfinished email address before reserving a slot", async () => {
+  const slot = (await availableSlots())[0];
+  for (const email of ["name@host", "name@", "not-an-email"]) {
+    const result = await reserve(slot, { email });
+    assert.equal(result.response.status, 400, email);
+    assert.match(result.body.error, /valid name, email/i);
+  }
+});
+
+test("email domain check queries only public DNS and accepts MX or implicit address routing", async () => {
+  const queried = [];
+  globalThis.fetch = async (input) => {
+    const query = new URL(input);
+    assert.equal(query.hostname, "cloudflare-dns.com");
+    assert.equal(query.searchParams.get("name"), "example.org");
+    queried.push(query.searchParams.get("type"));
+    return query.searchParams.get("type") === "A"
+      ? Response.json({ Status: 0, Answer: [{ type: 1, data: "203.0.113.10" }] })
+      : Response.json({ Status: 0, Answer: [] });
+  };
+  const result = await call("/api/email-domain?domain=example.org");
+  assert.equal(result.response.status, 200);
+  assert.equal(result.body.routable, true);
+  assert.deepEqual(queried, ["MX", "A", "AAAA"]);
+});
+
+test("email domain check reports missing mail routing and blocks booking server-side", async () => {
+  globalThis.fetch = async (input, init) => {
+    if (new URL(input).hostname === "cloudflare-dns.com") return Response.json({ Status: 3 });
+    assert.equal(String(input), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    return Response.json({ success: true, hostname: "ping.test", action: "booking" });
+  };
+  const status = await call("/api/email-domain?domain=invalid.example");
+  assert.equal(status.response.status, 200);
+  assert.equal(status.body.routable, false);
+  const booking = await reserve((await availableSlots())[0], { email: "guest@invalid.example" });
+  assert.equal(booking.response.status, 400);
+  assert.match(booking.body.error, /mail-routing DNS/i);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS count FROM bookings").get().count, 0);
+});
+
+test("email domain check respects Null MX and does not fall back to web addresses", async () => {
+  const queried = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(input);
+    if (url.hostname === "cloudflare-dns.com") {
+      queried.push(url.searchParams.get("type"));
+      return Response.json({ Status: 0, Answer: [{ type: 15, data: "0 ." }] });
+    }
+    assert.equal(String(input), "https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    return Response.json({ success: true, hostname: "ping.test", action: "booking" });
+  };
+  const result = await call("/api/email-domain?domain=no-mail.example");
+  assert.equal(result.body.routable, false);
+  assert.deepEqual(queried, ["MX"]);
+});
+
+test("booking saves the title, agenda, shared link, and offline location", async () => {
+  const slot = (await availableSlots("2026-12-07", "coffee"))[0];
+  const result = await reserve(slot, {
+    kind: "coffee", channel: "in-person", meetingTitle: "Coffee and product ideas",
+    agenda: "Talk through onboarding and first users.", resourceUrl: "https://example.org/brief",
+    locationLabel: "Cafe Central", locationUrl: "https://maps.google.com/maps?q=Cafe+Central",
+  });
+  assert.equal(result.response.status, 200, JSON.stringify(result.body));
+  const stored = db.sqlite.prepare("SELECT host_name, guest_details_ciphertext FROM bookings WHERE id = ?").get(result.body.id);
+  assert.equal(stored.host_name, "PING host");
+  assert.doesNotMatch(stored.guest_details_ciphertext, /Coffee and product ideas|Cafe Central|maps\.google|example\.org/);
+  const guestDetails = await unseal(env, stored.guest_details_ciphertext);
+  assert.equal(guestDetails.meetingTitle, "Coffee and product ideas");
+  assert.equal(guestDetails.agenda, "Talk through onboarding and first users.");
+  assert.equal(guestDetails.locationLabel, "Cafe Central");
+  assert.equal(guestDetails.locationUrl, "https://maps.google.com/maps?q=Cafe+Central");
+  assert.equal(guestDetails.resourceUrl, "https://example.org/brief");
+  const cookie = await adminCookie();
+  const dashboard = await call("/api/admin/dashboard", { headers: { Cookie: cookie } });
+  assert.equal(dashboard.response.status, 200);
+  assert.equal(dashboard.body.bookings[0].agenda, "Talk through onboarding and first users.");
+  assert.equal(dashboard.body.bookings[0].location_label, "Cafe Central");
+  assert.equal("guest_details_ciphertext" in dashboard.body.bookings[0], false);
+});
+
+test("offline bookings require a place and only accept secure links", async () => {
+  const slot = (await availableSlots("2026-12-07", "coffee"))[0];
+  const missing = await reserve(slot, { kind: "coffee", channel: "in-person" });
+  assert.equal(missing.response.status, 400);
+  assert.match(missing.body.error, /coffee meeting place/i);
+  const unsafe = await reserve(slot, {
+    kind: "coffee", channel: "in-person", locationLabel: "Cafe", locationUrl: "javascript:alert(1)",
+  });
+  assert.equal(unsafe.response.status, 400);
+  assert.match(unsafe.body.error, /https/i);
+});
+
+test("a guest can keep at most two upcoming active bookings by email", async () => {
+  const slots = await availableSlots();
+  const first = await reserve(slots[0], { email: "Casey@example.org" });
+  const second = await reserve(slots[0] + 3600, { email: "casey@example.org" });
+  const third = await reserve(slots[0] + 7200, { email: "CASEY@example.org" });
+  assert.equal(first.response.status, 200);
+  assert.equal(second.response.status, 200);
+  assert.equal(first.body.additionalBookingAvailable, true);
+  assert.equal(second.body.additionalBookingAvailable, false);
+  assert.equal(third.response.status, 409);
+  assert.match(third.body.error, /two upcoming/i);
+  await post("/api/cancel", { id: first.body.id, token: first.body.token });
+  assert.equal((await reserve(slots[0] + 7200, { email: "casey@example.org" })).response.status, 200);
+});
+
+test("parallel attempts cannot exceed the two-booking email cap", async () => {
+  const start = (await availableSlots())[0];
+  const attempts = await Promise.all(Array.from({ length: 32 }, (_, index) =>
+    reserve(start + (index % 4) * 3600, { email: "parallel@example.org" })));
+  assert.equal(attempts.filter((item) => item.response.status === 200).length, 2, JSON.stringify(attempts.map(({ response, body }) => [response.status, body.error])));
+  assert.equal(attempts.filter((item) => item.response.status === 409).length, 30, JSON.stringify(attempts.map(({ response, body }) => [response.status, body.error])));
+});
+
+test("booking page has no email-code or calendar-file step", () => {
+  const frontend = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(frontend, /Email me a code|Six-digit email code|verify-email|ping-meeting\.ics|Add to your calendar/);
+  assert.match(frontend, /Email address \(required\)/);
+  assert.match(frontend, /email\.pattern =/);
+  assert.match(frontend, /Enter a complete email address/);
+  assert.match(frontend, /api\(`\/api\/email-domain\?domain=/);
+  assert.match(frontend, /mail-routing DNS/);
+  assert.match(frontend, /submit\.disabled = submitting \|\|/);
+  assert.match(frontend, /Book this time/);
 });
 
 test("buffer: consecutive meetings include the recovery gap", async () => {
@@ -446,6 +593,21 @@ test("health check confirms the Worker can reach D1 without exposing data", asyn
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { ok: true });
   assert.match(response.headers.get("Cache-Control"), /no-store/);
+});
+
+test("admin and guest management paths serve the app shell without redirecting to public home", async () => {
+  const requestedPaths = [];
+  env.ASSETS = { fetch: async (request) => {
+    requestedPaths.push(new URL(request.url).pathname);
+    return new Response("PING app shell", { status: 200 });
+  } };
+  for (const path of ["/admin", "/admin/", "/manage", "/manage/"]) {
+    const response = await worker.fetch(request(path), env);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Location"), null);
+    assert.equal(await response.text(), "PING app shell");
+  }
+  assert.deepEqual(requestedPaths, ["/", "/", "/", "/"]);
 });
 
 test("database: guest capabilities are stored only as SHA-256 hashes", async () => {

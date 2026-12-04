@@ -14,7 +14,7 @@ let cookie;
 
 beforeEach(async () => {
   sqlite = new DatabaseSync(":memory:");
-  for (const name of ["0001_init", "0002_outreach", "0003_sync_cursor", "0004_workspace", "0006_experiments"]) {
+  for (const name of ["0001_init", "0002_outreach", "0003_sync_cursor", "0004_workspace", "0005_scheduling_defaults", "0006_experiments", "0007_booking_notifications", "0008_guest_booking_details", "0009_tracked_gmail_drafts", "0010_mail_sync_lock"]) {
     sqlite.exec(readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8"));
   }
   env = {

@@ -8,15 +8,19 @@ Each installation runs in its owner's Cloudflare account, uses a private D1 data
 
 - Imports sent-message history from Gmail and checks recent Sent mail for new messages and thread replies.
 - Sends a personalized email to one recipient at a time from Gmail.
-- Adds an open-tracking image and unsubscribe link to messages sent through PING. Open readings are estimates; image blockers, privacy proxies, and caching can hide or simulate a load.
+- Adds an open-tracking image and unsubscribe link to messages sent through PING. Tracked Gmail drafts can also be sent from Gmail desktop or mobile; PING matches them to Sent mail during sync. Open readings are estimates; image blockers, privacy proxies, and caching can hide or simulate a load.
+- Shows sent, tracked, and first-open-signal counts in the private dashboard, checks for new signals about every 30 seconds while it is open, and exports email history to CSV. PING cannot measure how long someone reads a message.
+- Prepares up to 30 personalized tracked Gmail drafts at a time from active contacts. Edit each recipient, subject, and body in Gmail; the connected Google account or one of its configured send-as identities supplies the sender address.
 - Checks Google Calendar free/busy before offering or confirming booking times.
 - Adds a private event to the host's primary calendar and emails the guest an invitation. For video meetings, PING asks Google Calendar to create a Meet link.
+- Lets guests add a meeting title, agenda, optional HTTPS link/deck, and for coffee, a place name or Google Maps link. These details are encrypted in D1 and added to the Google Calendar invitation.
+- Limits each normalized email address to two future active reservations; guests can reschedule or cancel either reservation.
 - Provides guest rescheduling and cancellation, manual busy blocks, private meeting notes, and simple booking outcomes.
 - Provides a simple two-version email experiment: randomly split active contacts, review the assigned drafts, then compare sent, estimated-open, and reply counts. It reports directional counts, not a statistically proven winner.
 - Encrypts Google tokens, email summaries, and Calendar busy windows in D1. Browser screens never receive Google access or refresh tokens.
 - Keeps each deployment to one owner and one connected Google account at a time. Switching accounts clears the old mail and calendar cache; do-not-contact entries are retained.
 
-PING cannot add open tracking to old messages. It does not access a guest's Google account or control whether the guest's calendar automatically adds an invitation.
+PING cannot add open tracking to old messages. It does not access a guest's Google account or control whether the guest's calendar automatically adds an invitation. It sends a normal Google Calendar invitation; the guest's Google Calendar invitation settings decide whether it appears automatically or waits for acceptance. PING does not create or download calendar files.
 
 ## Local development and checks
 
@@ -44,7 +48,7 @@ The test suite runs with Node's built-in runner and SQLite; it does not need a C
 
 To connect a local Google account, create a Google OAuth client as described below and add `PING_GOOGLE_CLIENT_ID` and `PING_GOOGLE_CLIENT_SECRET` to the ignored `.dev.vars` file, then restart PING. Register `http://127.0.0.1:8787/api/google/callback` as its redirect URI. The setup already generated your encryption key; preserve that key. Never commit `.dev.vars`.
 
-The local workspace supports contacts, follow-up dates, saved drafts, and private writing review. Sending tracked emails and sharing booking links require the public HTTPS Cloudflare deployment below; recipients cannot reach links on your computer's loopback address.
+The local workspace supports contacts, follow-up dates, saved drafts, and private writing review. Tracked Gmail drafts and sending tracked emails require the public HTTPS Cloudflare deployment below; recipients cannot reach tracking links on your computer's loopback address.
 
 ## Host your own PING on Cloudflare
 
@@ -118,8 +122,10 @@ If an OAuth project stays in Testing, Google refresh tokens for these mail and c
 - Imported messages cannot be measured for opens retroactively. Tracking applies only to new PING sends and is not proof that someone read the message.
 - PING sends one message per action. It is not a bulk campaign sender.
 - Google Calendar invitations are sent to the guest's email; the guest's own Google settings control whether the event is added automatically.
+- Booking checks email syntax and public mail-routing DNS for the domain (the part after `@`), then sends the Google Calendar invitation to that address. This does not prove the individual mailbox exists. There is no email-code step or calendar file to download; each address can hold up to two upcoming bookings.
 - Unsubscribe GET requests only show a confirmation page. A POST records the opt-out. Existing unsubscribe links stay active after Google account changes or disconnects, and opt-outs are retained across account changes.
 - Google access tokens, message summaries, and calendar busy windows are encrypted in D1. Keep PING_DATA_ENCRYPTION_KEY private and backed up separately.
+- Guest-provided meeting title, agenda, link, and location are also encrypted in D1. Guest name, email, and the original free-form note remain in the existing booking fields.
 - Never commit .dev.vars, Cloudflare secrets, personal email, or a local database. The repository ignores development secrets and SQLite files.
 - To erase an installation's data, delete its D1 database from Cloudflare. Disconnecting Google clears synced mail and calendar cache but keeps bookings, do-not-contact entries, and existing unsubscribe links so recipients can still opt out.
 - D1 Time Travel automatically keeps point-in-time history for up to seven days on the Workers Free plan when the database uses the supported production storage subsystem. This is separate from the PING encryption key: store that key in a secure password manager and make a protected backup. A database restore does not restore a lost key. Verify your database's current storage version and retention from Cloudflare before relying on recovery.

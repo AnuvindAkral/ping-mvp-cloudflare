@@ -1,4 +1,5 @@
 import { reviewEmail } from "./email-review.js";
+import { emailHistoryCsv } from "./email-history-csv.js";
 import { templates, parseContacts, personalize } from "./outreach-templates.js";
 
 const app = document.querySelector("#app");
@@ -65,22 +66,6 @@ const dayStr = (date, zone) => {
   const parts = localDay(date, zone);
   return `${parts.year}-${parts.month}-${parts.day}`;
 };
-
-function ics(booking) {
-  const icsDate = (timestamp) => new Date(timestamp * 1000).toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
-  const text = [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//PING//Cloudflare MVP//EN", "BEGIN:VEVENT",
-    `UID:${booking.id}@ping.local`, `DTSTAMP:${icsDate(Date.now() / 1000)}`,
-    `DTSTART:${icsDate(booking.start)}`, `DTEND:${icsDate(booking.end)}`,
-    "SUMMARY:Conversation with the host", "DESCRIPTION:Contact the host to arrange meeting details.",
-    "END:VEVENT", "END:VCALENDAR", "",
-  ].join("\r\n");
-  const link = el("a");
-  link.href = URL.createObjectURL(new Blob([text], { type: "text/calendar" }));
-  link.download = "ping-meeting.ics";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}
 
 function waitForTurnstile() {
   if (window.turnstile) return Promise.resolve(window.turnstile);
@@ -340,13 +325,57 @@ async function publicPage() {
       kind === "message" ? el("p", "A name and email is all the host needs to reply.", "muted") : el("p", "Just the basics. Your details stay private to the host.", "muted"));
     if (kind === "message") details.append(btn("Book a meeting instead", () => pick("work"), "text-button note-instead"));
     const detailsFields = el("div", undefined, "details-fields");
-    const name = field(detailsFields, "Your name", "text");
-    const email = field(detailsFields, "Email address", "email");
+    const name = field(detailsFields, "Your name (required)", "text");
+    const email = field(detailsFields, "Email address (required)", "email");
     name.required = true;
     name.autocomplete = "name";
     email.required = true;
     email.autocomplete = "email";
+    email.inputMode = "email";
+    email.spellcheck = false;
+    email.maxLength = 254;
+    email.pattern = "[^\\s@]+@[^\\s@]+\\.[^\\s@]+";
     details.append(detailsFields);
+    const emailStatus = el("p", "Required to book.", "email-status");
+    emailStatus.id = "booking-email-status";
+    emailStatus.setAttribute("role", "status");
+    emailStatus.setAttribute("aria-live", "polite");
+    email.setAttribute("aria-describedby", emailStatus.id);
+    email.setAttribute("aria-invalid", "true");
+    const retryEmailCheck = btn("Try again", () => {
+      lastCheckedDomain = "";
+      updateEmailStatus();
+    }, "email-retry");
+    retryEmailCheck.hidden = true;
+    const emailHint = el("p", kind === "message"
+      ? "A reply will go to this address."
+      : "Your Google Calendar invitation will go to this address.", "fine-print email-hint");
+    emailHint.id = "booking-email-hint";
+    email.setAttribute("aria-describedby", `${emailStatus.id} ${emailHint.id}`);
+    email.closest("label").append(emailStatus, retryEmailCheck, emailHint);
+    let locationLabel = null;
+    let locationUrl = null;
+    if (kind === "coffee") {
+      locationLabel = field(details, "Coffee place", "text");
+      locationLabel.placeholder = "A café or convenient meeting spot";
+      locationLabel.maxLength = 160;
+      locationUrl = field(details, "Google Maps link (optional)", "url");
+      locationUrl.placeholder = "https://maps.google.com/…";
+      locationUrl.autocomplete = "url";
+      details.append(el("p", "Add a place name or paste a Google Maps link. It will appear in the calendar invitation.", "fine-print"));
+    }
+    const meetingContext = el("details", undefined, "optional-note");
+    meetingContext.append(el("summary", "Add an agenda or link (optional)"));
+    const meetingTitle = field(meetingContext, "Meeting title", "text", ({ quick: "Quick chat", work: "Work & opportunities", ideas: "Ideas & collaboration", coffee: "Coffee in person" })[kind]);
+    meetingTitle.maxLength = 120;
+    const agenda = field(meetingContext, "What would you like to discuss?", "textarea");
+    agenda.maxLength = 1500;
+    agenda.placeholder = "A few lines help the host come prepared.";
+    const resourceUrl = field(meetingContext, "Link or deck to share", "url");
+    resourceUrl.placeholder = "https://…";
+    resourceUrl.autocomplete = "url";
+    meetingContext.hidden = kind === "message";
+    details.append(meetingContext);
     const optional = el("details", undefined, "optional-note");
     optional.open = kind === "message";
     optional.append(el("summary", kind === "message" ? "Write your message" : "Add a note for the host (optional)"));
@@ -374,9 +403,16 @@ async function publicPage() {
         .catch((problem) => { error.textContent = problem.message; })
         .finally(() => { challengeLoading = false; });
     };
-    const submit = btn(kind === "message" ? "Send note" : "Confirm this time", async () => {
+    let submitting = false;
+    let emailCheckTimer = null;
+    let emailCheckSequence = 0;
+    let lastCheckedDomain = "";
+    let emailDomainState = "required";
+    const emailDomainCache = new Map();
+    const submit = btn(kind === "message" ? "Send note" : "Book this time", async () => {
       error.textContent = "";
-      submit.disabled = true;
+      submitting = true;
+      syncSubmitState();
       try {
         if (!name.value.trim() || !email.value.trim()) throw new Error("Enter your name and email address to reserve a meeting.");
         if (!email.validity.valid) throw new Error("Enter a valid email address.");
@@ -391,14 +427,17 @@ async function publicPage() {
           return;
         }
         if (!chosen) throw new Error("Choose an available time first.");
-        const booking = await api("/api/book", { ...payload, kind, start: chosen, channel: channel.value });
+        const booking = await api("/api/book", {
+          ...payload, kind, start: chosen, channel: channel.value,
+          meetingTitle: meetingTitle.value, agenda: agenda.value, resourceUrl: resourceUrl.value,
+          locationLabel: locationLabel?.value || "", locationUrl: locationUrl?.value || "",
+        });
         if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
         activeWidget = null;
         body.replaceChildren(
           el("h2", "You’re booked."),
           el("p", `${fmt(booking.start)} – ${fmt(booking.end)}`, "confirmed-time"),
-          el("p", booking.calendarSync === "synced" ? "The invitation is on its way to your inbox." : booking.calendarSync === "failed" ? "Your time is held, but the host’s calendar needs an update. Please contact the host." : "Your time is held. The host will follow up with the calendar invitation.", "confirmation-note"),
-          btn("Add to your calendar", () => ics(booking), "primary calendar-action"),
+          el("p", booking.calendarSync === "synced" ? "Your Google Calendar invitation is on its way to your email." : booking.calendarSync === "failed" ? "Your time is held, but the host’s calendar needs an update. Please contact the host." : "Your time is held. The host will follow up with the calendar invitation.", "confirmation-note"),
         );
         if (booking.meetLink) {
           const meet = el("a", "Open Google Meet");
@@ -412,6 +451,9 @@ async function publicPage() {
         manageLink.href = `/manage#${encodeURIComponent(booking.id)}:${encodeURIComponent(booking.token)}`;
         manageLink.className = "manage-action";
         body.append(manageLink);
+        if (booking.additionalBookingAvailable) {
+          body.append(btn("Book one more meeting", () => pick(kind), "text-button manage-action"));
+        }
       } catch (problem) {
         error.textContent = problem.message;
         if (activeWidget && window.turnstile) {
@@ -419,9 +461,83 @@ async function publicPage() {
           challengeToken = "";
         }
       } finally {
-        submit.disabled = false;
+        submitting = false;
+        syncSubmitState();
       }
     }, "primary");
+    const updateEmailStatus = () => {
+      const value = email.value.trim();
+      const formatValid = Boolean(value) && email.validity.valid && value.length <= 254;
+      if (!formatValid) {
+        clearTimeout(emailCheckTimer);
+        emailCheckSequence += 1;
+        lastCheckedDomain = "";
+        emailDomainState = value ? "invalid" : "required";
+        retryEmailCheck.hidden = true;
+        emailStatus.dataset.state = emailDomainState;
+        emailStatus.textContent = value ? "Enter a complete email address." : "Required to book.";
+        email.classList.toggle("email-invalid", Boolean(value));
+        email.classList.remove("email-valid");
+        email.setAttribute("aria-invalid", "true");
+        syncSubmitState();
+        return;
+      }
+      const domain = value.slice(value.lastIndexOf("@") + 1).toLowerCase();
+      if (domain === lastCheckedDomain && ["checking", "routable", "no-route", "unavailable"].includes(emailDomainState)) return;
+      lastCheckedDomain = domain;
+      const cached = emailDomainCache.get(domain);
+      if (cached !== undefined) {
+        emailDomainState = cached ? "routable" : "no-route";
+        showEmailDomainStatus();
+        return;
+      }
+      emailDomainState = "checking";
+      retryEmailCheck.hidden = true;
+      showEmailDomainStatus();
+      const sequence = ++emailCheckSequence;
+      clearTimeout(emailCheckTimer);
+      emailCheckTimer = setTimeout(async () => {
+        try {
+          const checked = await api(`/api/email-domain?domain=${encodeURIComponent(domain)}`);
+          if (sequence !== emailCheckSequence || domain !== email.value.trim().slice(email.value.trim().lastIndexOf("@") + 1).toLowerCase()) return;
+          emailDomainCache.set(domain, checked.routable === true);
+          emailDomainState = checked.routable ? "routable" : "no-route";
+          showEmailDomainStatus();
+        } catch {
+          if (sequence !== emailCheckSequence) return;
+          emailDomainState = "unavailable";
+          retryEmailCheck.hidden = false;
+          showEmailDomainStatus();
+        }
+      }, 450);
+    };
+    const showEmailDomainStatus = () => {
+      emailStatus.dataset.state = emailDomainState;
+      emailStatus.textContent = emailDomainState === "checking"
+        ? "Checking whether this domain can receive email…"
+        : emailDomainState === "routable"
+          ? "Email domain has mail-routing DNS. PING can’t confirm this specific inbox without emailing it."
+          : emailDomainState === "no-route"
+            ? "This domain has no public mail-routing DNS. Check for a typo."
+            : emailDomainState === "unavailable"
+              ? "Couldn’t check this email domain. Try again."
+              : emailDomainState === "invalid" ? "Enter a complete email address." : "Required to book.";
+      const routeConfirmed = emailDomainState === "routable";
+      email.classList.toggle("email-invalid", emailDomainState === "no-route");
+      email.classList.toggle("email-valid", routeConfirmed);
+      email.setAttribute("aria-invalid", String(!routeConfirmed));
+      syncSubmitState();
+    };
+    const syncSubmitState = () => {
+      if (!submit) return;
+      submit.disabled = submitting || !name.value.trim() || !email.value.trim() || !email.validity.valid || email.value.trim().length > 254 || emailDomainState !== "routable" || (kind === "message" && !notes.value.trim());
+    };
+    email.addEventListener("input", updateEmailStatus);
+    email.addEventListener("change", updateEmailStatus);
+    email.addEventListener("blur", updateEmailStatus);
+    name.addEventListener("input", syncSubmitState);
+    notes.addEventListener("input", syncSubmitState);
+    syncSubmitState();
     if (kind === "message") beginChallenge();
     details.append(submit, error,
       el("p", "Your information is used only to arrange this conversation. Booking protection by Cloudflare.", "fine-print consent-note"));
@@ -528,6 +644,8 @@ async function dashboard() {
   let importCursor = "";
   let selectedEmail = "";
   let bannerText = new URLSearchParams(location.search).get("google") || "";
+  const knownOpenSignals = new Set((data.emails || []).filter((email) => email.openedAt).map((email) => email.id));
+  let pollBusy = false;
   const nav = el("nav", undefined, "dash-nav");
   sidebar.append(el("a", "ping.", "side-logo"), el("p", "WORKSPACE", "side-label"));
   for (const item of views) {
@@ -589,8 +707,26 @@ async function dashboard() {
     when.append(el("strong", stamp.toLocaleDateString(undefined, { month: "short", day: "numeric" })),
       el("span", stamp.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })));
     const person = el("div", undefined, "meeting-copy");
-    person.append(el("strong", booking.name + " · " + (booking.kind || "meeting")),
+    person.append(el("strong", booking.meeting_title || (booking.name + " · " + (booking.kind || "meeting"))),
       el("span", booking.email + " · " + (booking.channel || "")));
+    if (booking.agenda) person.append(el("p", booking.agenda, "meeting-agenda"));
+    if (booking.location_label || booking.location_url) {
+      if (booking.location_label) person.append(el("p", booking.location_label, "meeting-agenda"));
+      if (booking.location_url) {
+        const map = el("a", "Open coffee location in Google Maps");
+        map.href = booking.location_url;
+        map.target = "_blank";
+        map.rel = "noopener noreferrer";
+        person.append(map);
+      }
+    }
+    if (booking.resource_url) {
+      const resource = el("a", "Open shared link or deck");
+      resource.href = booking.resource_url;
+      resource.target = "_blank";
+      resource.rel = "noopener noreferrer";
+      person.append(resource);
+    }
     const synced = booking.calendar_sync_status === "synced";
     const failed = booking.calendar_sync_status === "failed";
     row.append(when, person, pill(synced ? "Calendar synced" : failed ? "Needs calendar sync"
@@ -747,13 +883,26 @@ async function dashboard() {
 
   function drawEmails() {
     heading("EMAILS", "Sent mail", "Messages sent from your connected Gmail account.",
-      [btn("Compose", compose, "primary compact"), btn("Refresh open signals", async () => {
+      [btn("Compose", compose, "primary compact"), btn("Download email data", downloadEmailData, "secondary compact"), btn("Refresh open signals", async () => {
         try { await refresh(); } catch (problem) { bannerText = problem.message; draw(); }
       }, "secondary compact"), btn("Sync now", syncRecent, "secondary compact"), btn("Import history", importHistory, "secondary compact")]);
     if (location.protocol !== "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)) {
       content.append(el("p", "Open tracking needs a public HTTPS PING address. This local workspace cannot receive image requests from recipients. Deploy PING before sending tracked mail.", "notice-banner"));
     }
-    content.append(el("p", "Only mail sent through PING can have an open estimate. Privacy settings can hide or simulate an image load.", "fine-print"));
+    const stats = data.emailStats || { sent: data.emails.length, tracked: 0, opened: 0 };
+    const count = panel("Your outreach", `${stats.sent} sent · ${stats.tracked} tracked · ${stats.opened} with an open signal`);
+    count.append(el("p", "PING checks for new open signals about every 15 seconds while this dashboard is open. Choose desktop alerts below if you want a notification.", "fine-print"));
+    if ("Notification" in window) {
+      const alerts = btn(Notification.permission === "granted" ? "Desktop alerts enabled" : "Enable desktop alerts", async () => {
+        const permission = await Notification.requestPermission();
+        bannerText = permission === "granted" ? "Desktop alerts enabled while this dashboard is open." : "Browser notifications are off. PING will still show new open signals here.";
+        draw();
+      }, "secondary compact");
+      alerts.disabled = Notification.permission === "granted";
+      count.append(alerts);
+    }
+    content.append(count);
+    content.append(el("p", "Tracked Gmail drafts can be sent from Gmail on desktop or phone. The timestamp is the first image request PING receives. Image proxies can preload it, and privacy settings can block it; PING cannot measure reading time.", "fine-print"));
     const box = panel("Latest messages", data.emails.length + " loaded");
     if ((data.pendingSends || []).length) {
       const warning = el("div", "A send needs checking. Look in Gmail Sent before trying again.", "notice-banner");
@@ -792,6 +941,26 @@ async function dashboard() {
       bannerText = importCursor ? "Imported a batch. Choose Import history again to continue." : "Sent history is up to date.";
       await refresh();
     } catch (problem) { bannerText = problem.message; draw(); }
+  }
+
+  async function downloadEmailData() {
+    const collected = [];
+    let cursor = "";
+    do {
+      const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+      const page = await api("/api/admin/emails/export" + query);
+      collected.push(...page.emails);
+      cursor = page.nextCursor || "";
+    } while (cursor);
+    const csv = new Blob([emailHistoryCsv(collected)], { type: "text/csv;charset=utf-8" });
+    const link = document.createElement("a");
+    const objectUrl = URL.createObjectURL(csv);
+    link.href = objectUrl;
+    link.download = "ping-email-history.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    bannerText = `Downloaded ${collected.length} email records. Content falls back to a preview only when Gmail could not return the full message.`;
+    draw();
   }
 
   async function syncRecent() {
@@ -944,7 +1113,7 @@ async function dashboard() {
     const starters = panel("Starter templates", "Replace every {{field}} with facts you have checked. Each template opens as an editable draft.");
     templates.forEach(template => starters.append(btn(template.name, () => compose(template), "secondary compact")));
     content.append(starters);
-    const merge = panel("Personalize for People", "Create editable drafts for up to 20 active contacts. Review each draft before sending.");
+    const merge = panel("Personalize for People", "Prepare up to 30 drafts in Gmail at once. Each gets its own tracking image; replace every remaining {{field}} before sending.");
     const chosenTemplate = select(merge, "Template", templates.map((t, i) => [String(i), t.name]));
     const sender = field(merge, "Your sign-off", "text", data.settings.hostName);
     const proof = field(merge, "Your relevant work or evidence", "textarea");
@@ -964,7 +1133,29 @@ async function dashboard() {
         await refresh();
       } catch (problem) { mergeStatus.textContent = `${count} drafts created. ${problem.message}`; }
     }, "secondary compact");
-    merge.append(generate, mergeStatus);
+    const gmailBatch = btn("Prepare up to 30 tracked drafts in Gmail", async () => {
+      if (!data.google.connected) { mergeStatus.textContent = "Connect Gmail in Settings first."; return; }
+      const people = (data.contacts || []).filter(p => p.status === "active").slice(0, 30);
+      if (!people.length) { mergeStatus.textContent = "Add or import people first."; return; }
+      gmailBatch.disabled = true;
+      mergeStatus.textContent = "Creating tracked drafts in Gmail…";
+      try {
+        const template = templates[Number(chosenTemplate.value)];
+        const drafts = people.map((person) => {
+          const values = { ...person, sender: sender.value, proof: proof.value, role: role.value, topic: role.value, update: proof.value };
+          return { to: person.email, subject: personalize(template.subject, values), body: personalize(template.body, values) };
+        });
+        const result = await api("/api/admin/google/draft-batch", { drafts });
+        const createdCount = result.created.length;
+        const failedCount = result.failed.length;
+        mergeStatus.textContent = `${createdCount} tracked Gmail draft${createdCount === 1 ? "" : "s"} created${failedCount ? `; ${failedCount} could not be created` : ""}. Open Gmail Drafts, confirm the recipient and sender, then edit the subject and message. Keep the small PING tracking image in the message when editing.`;
+        if (createdCount) bannerText = `${createdCount} tracked drafts are ready in Gmail.`;
+      } catch (problem) { mergeStatus.textContent = problem.message; }
+      finally { gmailBatch.disabled = false; }
+    }, "primary compact");
+    gmailBatch.disabled = !data.google.connected;
+    merge.append(generate, gmailBatch, mergeStatus,
+      el("p", "From address is the connected Gmail account (or a sender identity Gmail already allows). PING can’t change Gmail’s sender identity.", "fine-print"));
     content.append(merge);
     const experiments = panel("Compare two versions", "Change one thing at a time. PING splits people evenly and prepares drafts for you to review and send.");
     const expName = field(experiments, "Test name", "text");
@@ -1096,7 +1287,7 @@ async function dashboard() {
     updateReview();
     form.append(review);
     if (!data.google.connected) form.append(el("p", "Save and review your draft now. Connect Google in Settings when you’re ready to send.", "notice"));
-    form.append(el("p", "PING adds an open-estimate image and an unsubscribe link. Gmail sends the message.", "fine-print"));
+    form.append(el("p", "A tracked Gmail draft carries a unique open-estimate image. Gmail sends it from the connected account; keep the small image in place while editing.", "fine-print"));
     const error = el("p", "", "error");
     error.setAttribute("role", "status");
     let draftId = seed.id || "";
@@ -1369,6 +1560,28 @@ async function dashboard() {
   }
 
   draw();
+  setInterval(async () => {
+    if (pollBusy || document.visibilityState !== "visible") return;
+    pollBusy = true;
+    try {
+      const result = await api("/api/admin/emails");
+      const opened = result.emails.filter((email) => email.openedAt && !knownOpenSignals.has(email.id));
+      for (const email of result.emails) if (email.openedAt) knownOpenSignals.add(email.id);
+      data.emails = result.emails;
+      data.emailStats = result.stats || data.emailStats;
+      if (opened.length) {
+        const email = opened.sort((a, b) => a.openedAt - b.openedAt)[opened.length - 1];
+        const message = `Open signal from ${email.to || "a recipient"} · ${fmt(email.openedAt)}. This is an image request, not proof of reading.`;
+        bannerText = message;
+        if ("Notification" in window && Notification.permission === "granted") {
+          const notification = new Notification("PING open signal", { body: message, tag: "ping-open-" + email.id });
+          notification.onclick = () => { window.focus(); view = "Emails"; selectedEmail = ""; draw(); };
+        }
+        draw();
+      }
+    } catch {}
+    finally { pollBusy = false; }
+  }, 15000);
 }
 async function managePage(cancelResult = "") {
   const [rawId, rawToken] = location.hash.slice(1).split(":");
@@ -1438,7 +1651,7 @@ async function managePage(cancelResult = "") {
       const updated = await api("/api/reschedule", { ...auth, start: chosen });
       await managePage({ status: "rescheduled", calendarSync: updated.calendarSync });
     } catch (problem) { error.textContent = problem.message; }
-  }, "primary"), btn("Add current time to calendar", () => ics(booking), "secondary"), btn("Cancel reservation", async () => {
+  }, "primary"), btn("Cancel reservation", async () => {
     if (!confirm("Cancel this reservation?")) return;
     try { const cancelled = await api("/api/cancel", auth); await managePage(cancelled.calendarSync); }
     catch (problem) { error.textContent = problem.message; }

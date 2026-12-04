@@ -1,8 +1,8 @@
-import { GoogleError, disconnectGoogle, finishGoogleOAuth, googleStatus, startGoogleOAuth } from "./google-crypto.js";
+import { GoogleError, disconnectGoogle, finishGoogleOAuth, googleStatus, hashRecipient, seal, startGoogleOAuth, unseal } from "./google-crypto.js";
 import { readJsonCapped } from "./http-json.js";
-import { createGmailDraft } from "./google-mail.js";
+import { createGmailDraft, createGmailDraftBatch } from "./google-mail.js";
 import { archiveContact, deleteContact, deleteDraft, exportWorkspace, listContacts, listDrafts, outreachSummary, saveContact, saveDraft } from "./outreach-workspace.js";
-import { handleUnsubscribe, listPendingSends, listSentMail, recordOpenPixel, sendTrackedEmail, sentMailDetail, suppressEmail, syncRecentSentMail, syncSentPage } from "./google-mail.js";
+import { emailSummary, exportSentMailPage, handleUnsubscribe, listPendingSends, listSentMail, recordOpenPixel, sendTrackedEmail, sentMailDetail, suppressEmail, syncRecentSentMail, syncSentPage } from "./google-mail.js";
 import { calendarBusyForDay, calendarBusyForRange, listCalendarEvents, syncBookingCalendarEvent, updateBookingCalendarEvent, deleteBookingCalendarEvent } from "./google-calendar.js";
 import { completeExperiment, createExperiment, listExperiments } from "./experiments.js";
 
@@ -86,6 +86,21 @@ function empty(status, extraHeaders = {}) {
 
 function fail(status, message) {
   throw new HttpError(status, message);
+}
+
+async function syncMailAfterTrackedOpen(env) {
+  const now = Math.floor(Date.now() / 1000);
+  const lockUntil = now + 60;
+  const claimed = await env.DB.prepare(
+    "UPDATE google_accounts SET sync_lock_until = ? WHERE id = 1 AND (sync_lock_until IS NULL OR sync_lock_until <= ?) RETURNING id",
+  ).bind(lockUntil, now).first();
+  if (!claimed) return;
+  try { await syncRecentSentMail(env); }
+  catch { /* the next open or scheduled sync can retry */ }
+  finally {
+    await env.DB.prepare("UPDATE google_accounts SET sync_lock_until = NULL WHERE id = 1 AND sync_lock_until = ?")
+      .bind(lockUntil).run().catch(() => undefined);
+  }
 }
 
 function isRecord(value) {
@@ -424,13 +439,92 @@ function validContact(body) {
     fail(400, "Enter a valid name, email, and message.");
   }
   const name = body.name.trim();
-  const email = body.email.trim();
+  const email = body.email.trim().toLowerCase();
   const notes = body.notes.trim();
   if (
     name.length < 1 || name.length > 100 || email.length < 3 || email.length > 254 ||
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || notes.length > 2000 || /[\r\n]/.test(name + email)
   ) fail(400, "Enter a valid name, email, and message (max 2,000 characters).");
   return { name, email, notes };
+}
+
+function validEmailDomain(value) {
+  if (typeof value !== "string" || value.length > 253) return false;
+  const labels = value.toLowerCase().replace(/\.$/, "").split(".");
+  return labels.length >= 2 && labels.every((label) =>
+    label.length >= 1 && label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
+async function queryPublicDns(domain, type) {
+  const query = new URL("https://cloudflare-dns.com/dns-query");
+  query.searchParams.set("name", domain);
+  query.searchParams.set("type", type);
+  let response;
+  try {
+    response = await fetch(query, {
+      headers: { Accept: "application/dns-json" },
+      signal: AbortSignal.timeout(2500),
+    });
+  } catch {
+    fail(503, "Couldn’t check this email domain. Try again shortly.");
+  }
+  if (!response.ok) fail(503, "Couldn’t check this email domain. Try again shortly.");
+  const result = await readJsonCapped(response, 8 * 1024);
+  if (!isRecord(result) || ![0, 3].includes(result.Status) || !Array.isArray(result.Answer || [])) {
+    fail(503, "Couldn’t check this email domain. Try again shortly.");
+  }
+  return { exists: result.Status === 0, answers: result.Answer || [] };
+}
+
+async function emailDomainStatus(domain) {
+  if (!validEmailDomain(domain)) fail(400, "Enter a valid email domain.");
+  const normalized = domain.toLowerCase().replace(/\.$/, "");
+  const mx = await queryPublicDns(normalized, "MX");
+  const mxRecords = mx.answers.filter((record) => record.type === 15);
+  if (mxRecords.some((record) => !/^\s*0\s+\.\s*$/.test(String(record.data || "")))) return { routable: true };
+  if (mxRecords.length) return { routable: false };
+  if (!mx.exists) return { routable: false };
+  const [ipv4, ipv6] = await Promise.all([
+    queryPublicDns(normalized, "A"),
+    queryPublicDns(normalized, "AAAA"),
+  ]);
+  return { routable: ipv4.answers.some((record) => record.type === 1) || ipv6.answers.some((record) => record.type === 28) };
+}
+
+async function requireRoutableEmail(email) {
+  const domain = email.slice(email.lastIndexOf("@") + 1);
+  const status = await emailDomainStatus(domain);
+  if (!status.routable) fail(400, "This domain has no public mail-routing DNS. Check the email address and try again.");
+}
+
+function validMeetingDetails(body, kind) {
+  const text = (value, max, label) => {
+    if (value === undefined || value === null) return "";
+    if (typeof value !== "string" || value.trim().length > max) fail(400, `Keep ${label} under ${max} characters.`);
+    if (label !== "the agenda" && /[\r\n\0]/.test(value)) fail(400, `Remove line breaks from ${label}.`);
+    return value.trim();
+  };
+  const url = (value, label) => {
+    const input = text(value, 500, label);
+    if (!input) return "";
+    try {
+      const parsed = new URL(input);
+      if (parsed.protocol !== "https:" || parsed.username || parsed.password) throw new Error();
+      return parsed.href;
+    } catch {
+      fail(400, `${label} must be a valid https:// link.`);
+    }
+  };
+  const title = text(body.meetingTitle, 120, "the meeting title");
+  const agenda = text(body.agenda, 1500, "the agenda");
+  const resourceUrl = url(body.resourceUrl, "the shared link");
+  const locationLabel = text(body.locationLabel, 160, "the meeting location");
+  const locationUrl = url(body.locationUrl, "the Google Maps link");
+  if (kind === "coffee" && !locationLabel && !locationUrl) {
+    fail(400, "Add a coffee meeting place or a Google Maps link.");
+  }
+  if (kind !== "coffee" && (locationLabel || locationUrl)) fail(400, "A meeting place is only used for coffee bookings.");
+  return { meetingTitle: title, agenda, resourceUrl, locationLabel, locationUrl };
 }
 
 function safeId() {
@@ -500,8 +594,11 @@ async function verifyTurnstile(request, env, token, expectedAction) {
 async function book(request, env, body) {
   await verifyTurnstile(request, env, body.turnstileToken, "booking");
   const { name, email, notes } = validContact(body);
+  await requireRoutableEmail(email);
   const kind = body.kind;
   validateKind(kind);
+  const details = validMeetingDetails(body, kind);
+  const guestDetailsCiphertext = await seal(env, details);
   const start = body.start;
   const channel = body.channel;
   if (!Number.isSafeInteger(start) || !["video", "phone", "in-person"].includes(channel)) fail(400, "Invalid booking.");
@@ -525,23 +622,37 @@ async function book(request, env, body) {
   const end = start + TYPES[kind][1] * 60;
   const gap = Math.max(settings.before, settings.after) * 60;
   const result = await env.DB.prepare(`
-    INSERT INTO bookings (id, token_hash, start, end, kind, channel, name, email, notes, status)
-    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked'
+    INSERT INTO bookings (id, token_hash, start, end, kind, channel, name, email, notes, status,
+      host_name, guest_details_ciphertext)
+    SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?
     WHERE EXISTS (SELECT 1 FROM settings WHERE id = 1 AND value = ?)
       AND NOT EXISTS (SELECT 1 FROM bookings WHERE status = 'booked' AND ? < end + ? AND ? > start - ?)
       AND NOT EXISTS (SELECT 1 FROM blocks WHERE ? < end + ? AND ? > start - ?)
       AND (SELECT COUNT(*) FROM bookings WHERE status = 'booked' AND start >= ? AND start < ?) < ?
+      AND (SELECT COUNT(*) FROM bookings WHERE status = 'booked' AND lower(email) = ? AND start > ?) < 2
   `).bind(
-    id, tokenHash, start, end, kind, channel, name, email, notes, raw,
+    id, tokenHash, start, end, kind, channel, name, email, notes,
+    settings.hostName, guestDetailsCiphertext, raw,
     start, gap, end, gap,
     start, gap, end, gap,
     midnight, nextMidnight, settings.limit,
+    email.toLowerCase(), now,
   ).run();
-  if (Number(result.meta?.changes || 0) !== 1) fail(409, "That slot is no longer available. Choose another.");
+  if (Number(result.meta?.changes || 0) !== 1) {
+    const count = await env.DB.prepare("SELECT COUNT(*) AS total FROM bookings WHERE status = 'booked' AND lower(email) = ? AND start > ?")
+      .bind(email.toLowerCase(), now).first();
+    if (Number(count?.total || 0) >= 2) fail(409, "You already have two upcoming PING meetings. Reschedule or cancel one before booking another.");
+    fail(409, "That time is no longer available. Choose another time.");
+  }
   const manageUrl = new URL("/manage", request.url);
   manageUrl.hash = encodeURIComponent(id) + ":" + encodeURIComponent(token);
-  const calendar = await syncBookingCalendarEvent(env, { id, start, end, kind, channel, name, email, manageUrl: manageUrl.toString() }, settings.zone);
-  return json({ id, token, start, end, kind, channel, status: "booked", calendarSync: calendar.status, meetLink: calendar.meetLink || "" });
+  const calendar = await syncBookingCalendarEvent(env, {
+    id, start, end, kind, channel, name, email, hostName: settings.hostName, manageUrl: manageUrl.toString(), ...details,
+  }, settings.zone);
+  const activeForGuest = await env.DB.prepare("SELECT COUNT(*) AS total FROM bookings WHERE status = 'booked' AND lower(email) = ? AND start > ?")
+    .bind(email, now).first();
+  return json({ id, token, start, end, kind, channel, status: "booked", calendarSync: calendar.status,
+    meetLink: calendar.meetLink || "", additionalBookingAvailable: Number(activeForGuest?.total || 0) < 2 });
 }
 
 async function reschedule(request, env, body) {
@@ -578,7 +689,8 @@ async function reschedule(request, env, body) {
   if (Number(result.meta?.changes || 0) !== 1) fail(409, "That slot is no longer available.");
   const manageUrl = new URL("/manage", request.url);
   manageUrl.hash = encodeURIComponent(row.id) + ":" + encodeURIComponent(body.token);
-  const calendar = await updateBookingCalendarEvent(env, { ...row, start, end, manageUrl: manageUrl.toString() }, settings.zone);
+  const guestDetails = row.guest_details_ciphertext ? await unseal(env, row.guest_details_ciphertext) : {};
+  const calendar = await updateBookingCalendarEvent(env, { ...row, ...guestDetails, start, end, manageUrl: manageUrl.toString() }, settings.zone);
   return { id: row.id, start, end, kind: row.kind, channel: row.channel, status: "booked", calendarSync: calendar.status, meetLink: calendar.meetLink || "" };
 }
 
@@ -599,14 +711,15 @@ async function addBlock(env, body) {
 }
 
 async function adminDashboard(env) {
-  const [snapshot, bookings, blocks, messages, outcomes, google, emails, pendingSends, contacts, drafts, experiments] = await Promise.all([
+  const [snapshot, bookings, blocks, messages, outcomes, google, emails, emailStats, pendingSends, contacts, drafts, experiments] = await Promise.all([
     settingsSnapshot(env.DB),
-    env.DB.prepare("SELECT id, start, end, kind, channel, name, email, notes, status, calendar_event_id, calendar_sync_status FROM bookings ORDER BY start").all(),
+    env.DB.prepare("SELECT id, start, end, kind, channel, name, email, notes, status, host_name, guest_details_ciphertext, calendar_event_id, calendar_sync_status FROM bookings ORDER BY start").all(),
     env.DB.prepare("SELECT id, start, end, label FROM blocks ORDER BY start").all(),
     env.DB.prepare("SELECT id, name, email, notes, created FROM messages ORDER BY created DESC").all(),
     env.DB.prepare("SELECT booking_id, outcome, next_action FROM outcomes").all(),
     googleStatus(env.DB, env),
     listSentMail(env.DB, env, 100),
+    emailSummary(env.DB),
     listPendingSends(env.DB, env),
     listContacts(env),
     listDrafts(env),
@@ -621,15 +734,33 @@ async function adminDashboard(env) {
       calendarError = true;
     }
   }
+  const bookingRows = [];
+  for (const row of bookings.results || []) {
+    let details = {};
+    if (row.guest_details_ciphertext) {
+      try { details = await unseal(env, row.guest_details_ciphertext); }
+      catch { details = { guest_details_unavailable: true }; }
+    }
+    bookingRows.push({
+      ...row,
+      meeting_title: details.meetingTitle || "",
+      agenda: details.agenda || "",
+      location_label: details.locationLabel || "",
+      location_url: details.locationUrl || "",
+      resource_url: details.resourceUrl || "",
+      guest_details_ciphertext: undefined,
+    });
+  }
   const outcomeMap = Object.fromEntries((outcomes.results || []).map((row) => [row.booking_id, row]));
   return {
     settings: snapshot.settings,
-    bookings: bookings.results || [],
+    bookings: bookingRows,
     blocks: blocks.results || [],
     messages: messages.results || [],
     outcomes: outcomeMap,
     google,
     emails,
+    emailStats,
     pendingSends,
     calendarEvents,
     calendarError,
@@ -647,7 +778,8 @@ async function adminPost(env, path, body, request, context, sessionHash) {
   if (path === "/api/admin/drafts") return saveDraft(env, body);
   if (path === "/api/admin/experiments") return createExperiment(env, body);
   if (path === "/api/admin/experiments/complete") return completeExperiment(env, body);
-  if (path === "/api/admin/google/drafts") return createGmailDraft(env, body);
+  if (path === "/api/admin/google/drafts") return createGmailDraft(env, body, request);
+  if (path === "/api/admin/google/draft-batch") return createGmailDraftBatch(env, body, request);
   if (path === "/api/admin/drafts/delete") return deleteDraft(env, body);
   if (path === "/api/admin/google/connect") return startGoogleOAuth(request, env, sessionHash);
   if (path === "/api/admin/google/disconnect") return disconnectGoogle(env, context);
@@ -722,6 +854,10 @@ async function routeApi(request, env, url, context) {
   if (method === "GET") {
     await limit(env.READ_LIMITER, request);
     if (path === "/api/google/callback") return finishGoogleOAuth(request, env, context);
+    if (path === "/api/email-domain") {
+      const domain = url.searchParams.get("domain") || "";
+      return json(await emailDomainStatus(domain));
+    }
     if (path === "/api/info") {
       const { settings } = await settingsSnapshot(env.DB);
       return json({
@@ -778,7 +914,8 @@ async function routeApi(request, env, url, context) {
       if (path === "/api/admin/experiments") return json({ experiments: await listExperiments(env) });
       if (path === "/api/admin/workspace/export") return json(await exportWorkspace(env));
       if (path === "/api/admin/google/status") return json(await googleStatus(env.DB, env));
-      if (path === "/api/admin/emails") return json({ emails: await listSentMail(env.DB, env, 100) });
+      if (path === "/api/admin/emails") return json({ emails: await listSentMail(env.DB, env, 100), stats: await emailSummary(env.DB) });
+      if (path === "/api/admin/emails/export") return json(await exportSentMailPage(env, url.searchParams.get("cursor") || ""));
       const emailPrefix = "/api/admin/emails/";
       const emailId = path.startsWith(emailPrefix) ? path.slice(emailPrefix.length) : "";
       if (emailId && !emailId.includes("/")) return json(await sentMailDetail(env, emailId));
@@ -802,7 +939,7 @@ async function routeApi(request, env, url, context) {
   if (path.startsWith("/api/admin/")) {
     await limit(env.ADMIN_LIMITER, request);
     const sessionHash = await requireAdmin(request, env);
-    if (["/api/admin/emails", "/api/admin/google/drafts", "/api/admin/google/sync", "/api/admin/google/sync-recent"].includes(path)) {
+    if (["/api/admin/emails", "/api/admin/google/drafts", "/api/admin/google/draft-batch", "/api/admin/google/sync", "/api/admin/google/sync-recent"].includes(path)) {
       await limit(env.EMAIL_LIMITER, request);
     }
     const result = await adminPost(env, path, await readJson(request), request, context, sessionHash);
@@ -815,6 +952,7 @@ async function routeApi(request, env, url, context) {
   if (path === "/api/message") {
     await verifyTurnstile(request, env, body.turnstileToken, "message");
     const contact = validContact(body);
+    await requireRoutableEmail(contact.email);
     if (!contact.notes) fail(400, "Please enter a message.");
     await env.DB.prepare("INSERT INTO messages (id, name, email, notes, created) VALUES (?, ?, ?, ?, ?)")
       .bind(safeId(), contact.name, contact.email, contact.notes, Math.floor(Date.now() / 1000))
@@ -853,8 +991,9 @@ async function routeApi(request, env, url, context) {
 }
 
 async function asset(request, env, path) {
-  const destination = ["/", "/admin", "/manage"].includes(path)
-    ? "/index.html"
+  const normalizedPath = path.length > 1 ? path.replace(/\/$/, "") : path;
+  const destination = ["/", "/admin", "/manage"].includes(normalizedPath)
+    ? "/"
     : path === "/privacy" ? "/privacy.html" : path === "/terms" ? "/terms.html" : path;
   if (!env.ASSETS?.fetch) return json({ error: "Not found." }, 404);
   const assetUrl = new URL(destination, request.url);
@@ -869,7 +1008,7 @@ async function asset(request, env, path) {
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self' https://challenges.cloudflare.com https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data:; connect-src 'self' https://challenges.cloudflare.com https://cloudflareinsights.com; frame-src https://challenges.cloudflare.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'");
-  if (["/", "/admin", "/manage", "/privacy", "/terms", "/index.html", "/privacy.html", "/terms.html"].includes(path)) headers.set("Cache-Control", "no-store, max-age=0");
+  if (["/", "/admin", "/manage", "/privacy", "/terms", "/index.html", "/privacy.html", "/terms.html"].includes(normalizedPath)) headers.set("Cache-Control", "no-store, max-age=0");
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
@@ -912,7 +1051,9 @@ export default {
       if (url.pathname.startsWith("/api/track/open/")) {
         if (!["GET", "HEAD"].includes(request.method)) return json({ error: "Not found." }, 404);
         await limit(env.READ_LIMITER, request);
-        return await recordOpenPixel(env, url.pathname.slice("/api/track/open/".length), url.searchParams.get("t"), request.method === "GET");
+        return await recordOpenPixel(env, url.pathname.slice("/api/track/open/".length), url.searchParams.get("t"), request.method === "GET", () => {
+          if (typeof context?.waitUntil === "function") context.waitUntil(syncMailAfterTrackedOpen(env));
+        });
       }
       if (url.pathname.startsWith("/unsubscribe/")) {
         if (request.method === "GET" || request.method === "HEAD") await limit(env.READ_LIMITER, request);
