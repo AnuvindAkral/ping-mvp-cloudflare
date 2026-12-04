@@ -272,27 +272,39 @@ async function publicPage() {
       dateSlot.append(timesBlock);
       timesBlock.append(el("p", "AVAILABLE TIMES", "step-kicker"));
       slotList = el("div", undefined, "slots guest-slots");
+      const moreSlots = el("details", undefined, "more-slots");
+      const moreSummary = el("summary");
+      const moreList = el("div", undefined, "slots guest-slots more-times");
+      moreSlots.append(moreSummary, moreList);
       selection = el("p", "Choose a time to continue.", "selection-note");
       selection.setAttribute("aria-live", "polite");
-      add(timesBlock, slotList, selection);
+      add(timesBlock, slotList, moreSlots, selection);
       body.append(dateSlot);
       const load = async (preferred = null) => {
         chosen = null;
         details.hidden = true;
         const currentRequest = ++requestNumber;
         slotList.replaceChildren(el("p", "Checking the calendar…", "slot-loading"));
+        moreList.replaceChildren();
+        moreSlots.hidden = true;
+        moreSlots.open = false;
         selection.textContent = "Choose a time to continue.";
         try {
           const result = await api(`/api/slots?${new URLSearchParams({ day: day.value, kind })}`);
           if (currentRequest !== requestNumber || !slotList.isConnected) return;
           slotList.replaceChildren();
           if (!result.slots.length) slotList.append(el("p", "No times on this day. Try another date.", "empty-slots"));
-          for (const timestamp of result.slots) {
+          if (result.slots.length > 6) {
+            moreSlots.hidden = false;
+            moreSummary.textContent = `Show ${result.slots.length - 6} more times`;
+          }
+          const allChoices = [];
+          result.slots.forEach((timestamp, index) => {
             const date = new Date(timestamp * 1000);
             const choice = btn(date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), () => {
               chosen = timestamp;
               selection.textContent = `${date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} at ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · ${visitorZone}`;
-              for (const child of slotList.children) {
+              for (const child of allChoices) {
                 const selected = child === choice;
                 child.classList.toggle("selected", selected);
                 child.setAttribute("aria-pressed", String(selected));
@@ -303,9 +315,14 @@ async function publicPage() {
               name.focus({ preventScroll: true });
               beginChallenge();
             });
-            slotList.append(choice);
-            if (timestamp === preferred) choice.click();
-          }
+            choice.setAttribute("aria-pressed", "false");
+            allChoices.push(choice);
+            (index < 6 ? slotList : moreList).append(choice);
+            if (timestamp === preferred) {
+              if (index >= 6) moreSlots.open = true;
+              choice.click();
+            }
+          });
         } catch (problem) {
           slotList.replaceChildren(el("p", problem.message, "error"));
         }

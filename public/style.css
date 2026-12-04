@@ -297,6 +297,9 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .booking-card .guest-slots { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
 .booking-card .guest-slots button { min-height: 40px; padding: 8px; color: #303958; background: white; border: 1px solid #dfe1e8; border-radius: 8px; font-size: 12px; font-weight: 650; }
 .booking-card .guest-slots button:hover, .booking-card .guest-slots button.selected { color: #263ba8; background: var(--guest-blue-soft); border-color: var(--guest-blue); }
+.more-slots summary { padding: 9px 0; color: var(--guest-blue); cursor: pointer; font-size: 11px; font-weight: 700; list-style-position: inside; }
+.more-slots[hidden] { display: none; }
+.more-slots .more-times { margin-top: 2px; }
 .selection-note { min-height: 31px; margin: 10px 0 0; color: #67708c; font-size: 10px; line-height: 1.5; }
 .slot-loading, .empty-slots { grid-column: 1 / -1; margin: 0; padding: 12px; color: #6e7588; background: #f7f7f8; border-radius: 8px; font-size: 11px; line-height: 1.45; }
 .guest-details { margin-top: 22px; padding-top: 21px; border-top: 1px solid #eeeceb; }
