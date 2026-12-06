@@ -477,7 +477,7 @@ async function queryPublicDns(domain, type) {
 }
 
 async function emailDomainStatus(domain) {
-  if (!validEmailDomain(domain)) fail(400, "Enter a valid email domain.");
+  if (!validEmailDomain(domain)) fail(400, "Enter a valid email address.");
   const normalized = domain.toLowerCase().replace(/\.$/, "");
   const mx = await queryPublicDns(normalized, "MX");
   const mxRecords = mx.answers.filter((record) => record.type === 15);
@@ -494,7 +494,7 @@ async function emailDomainStatus(domain) {
 async function requireRoutableEmail(email) {
   const domain = email.slice(email.lastIndexOf("@") + 1);
   const status = await emailDomainStatus(domain);
-  if (!status.routable) fail(400, "This domain has no public mail-routing DNS. Check the email address and try again.");
+  if (!status.routable) fail(400, "Enter a valid email address. Check for a typo.");
 }
 
 function validMeetingDetails(body, kind) {

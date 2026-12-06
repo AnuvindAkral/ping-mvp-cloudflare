@@ -364,7 +364,7 @@ async function publicPage() {
     email.maxLength = 254;
     email.pattern = "[^\\s@]+@[^\\s@]+\\.[^\\s@]+";
     details.append(detailsFields);
-    const emailStatus = el("p", "Required to book.", "email-status");
+    const emailStatus = el("p", "Enter your email address.", "email-status");
     emailStatus.id = "booking-email-status";
     emailStatus.setAttribute("role", "status");
     emailStatus.setAttribute("aria-live", "polite");
@@ -515,7 +515,7 @@ async function publicPage() {
         emailDomainState = value ? "invalid" : "required";
         retryEmailCheck.hidden = true;
         emailStatus.dataset.state = emailDomainState;
-        emailStatus.textContent = value ? "Enter a complete email address." : "Required to book.";
+        emailStatus.textContent = value ? "Enter a valid email address." : "Enter your email address.";
         email.classList.toggle("email-invalid", Boolean(value));
         email.classList.remove("email-valid");
         email.setAttribute("aria-invalid", "true");
@@ -554,14 +554,14 @@ async function publicPage() {
     const showEmailDomainStatus = () => {
       emailStatus.dataset.state = emailDomainState;
       emailStatus.textContent = emailDomainState === "checking"
-        ? "Checking whether this domain can receive email…"
+        ? "Checking email…"
         : emailDomainState === "routable"
-          ? "Email domain has mail-routing DNS. PING can’t confirm this specific inbox without emailing it."
+          ? "Email format verified."
           : emailDomainState === "no-route"
-            ? "This domain has no public mail-routing DNS. Check for a typo."
+            ? "Enter a valid email address. Check for a typo."
             : emailDomainState === "unavailable"
-              ? "Couldn’t check this email domain. Try again."
-              : emailDomainState === "invalid" ? "Enter a complete email address." : "Required to book.";
+              ? "Couldn’t check your email. Try again."
+              : emailDomainState === "invalid" ? "Enter a valid email address." : "Enter your email address.";
       const routeConfirmed = emailDomainState === "routable";
       email.classList.toggle("email-invalid", emailDomainState === "no-route");
       email.classList.toggle("email-valid", routeConfirmed);

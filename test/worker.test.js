@@ -197,7 +197,7 @@ test("email domain check reports missing mail routing and blocks booking server-
   assert.equal(status.body.routable, false);
   const booking = await reserve((await availableSlots())[0], { email: "guest@invalid.example" });
   assert.equal(booking.response.status, 400);
-  assert.match(booking.body.error, /mail-routing DNS/i);
+  assert.match(booking.body.error, /Enter a valid email address/i);
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS count FROM bookings").get().count, 0);
 });
 
@@ -305,9 +305,10 @@ test("booking page has no email-code or calendar-file step", () => {
   assert.doesNotMatch(frontend, /Email me a code|Six-digit email code|verify-email|ping-meeting\.ics|Add to your calendar/);
   assert.match(frontend, /Email address \(required\)/);
   assert.match(frontend, /email\.pattern =/);
-  assert.match(frontend, /Enter a complete email address/);
+  assert.match(frontend, /Enter a valid email address/);
   assert.match(frontend, /api\(`\/api\/email-domain\?domain=/);
-  assert.match(frontend, /mail-routing DNS/);
+  assert.match(frontend, /Email format verified/);
+  assert.doesNotMatch(frontend, /mail-routing DNS|specific inbox/);
   assert.match(frontend, /submit\.disabled = submitting \|\|/);
   assert.match(frontend, /Book this time/);
 });
