@@ -7,7 +7,7 @@ export default defineConfig(({ mode }) => ({
     compatibilityDate: "2026-12-03",
     entrypoint,
     workersDev: true,
-    triggers: [triggers.scheduled({ schedule: "*/15 * * * *" })],
+    triggers: [triggers.scheduled({ schedule: "*/5 * * * *" })],
     assets: {
       htmlHandling: "auto-trailing-slash",
       notFoundHandling: "404-page",
@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => ({
     observability: { enabled: false },
     env: {
       APP_ENV: bindings.text(mode === "development" ? "development" : "production"),
+      PING_PUBLIC_ORIGIN: bindings.text(mode === "development" ? "http://localhost:8787" : "https://ping-mvp.anuvindakral.workers.dev"),
       DB: bindings.d1({ name: "ping-mvp", id: mode === "development" ? "00000000-0000-4000-8000-000000000001" : "f23cc821-624f-4ae5-b0cf-86c0399772c0" }),
       ASSETS: bindings.assets(),
       PING_ADMIN_PASSWORD: bindings.secret(),

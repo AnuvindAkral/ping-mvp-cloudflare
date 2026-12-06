@@ -117,6 +117,8 @@ async function threadReplyAt(env, threadId, sentAt) {
 
 async function storeGmailMessage(env, message, source = "gmail", repliedAt = null) {
   const headers = message.payload?.headers || [];
+  const subject = headerValue(headers, "Subject");
+  if (/^(?:Re:\s*)?PING request [a-f0-9]{24}$/i.test(subject.trim()) || /^PING could not book [a-f0-9]{24}$/i.test(subject.trim()) || subject === "About your meeting request" || subject === "Reminder: your PING meeting") return false;
   const sentAt = Math.floor(Number(message.internalDate || 0) / 1000);
   if (!message.id || !message.threadId || !Number.isSafeInteger(sentAt) || sentAt <= 0) return false;
   const summaryCiphertext = await seal(env, {

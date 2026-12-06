@@ -6,6 +6,7 @@ import worker from "../src/index.js";
 import { emailHistoryCsv } from "../public/email-history-csv.js";
 import { GoogleError, googleJsonWithToken, hashRecipient, hex, seal, sha256 } from "../src/google-crypto.js";
 import { plainTextFromPayload, syncRecentSentMail } from "../src/google-mail.js";
+import { processMeetingDecisions, sendDueBookingReminders } from "../src/meeting-mail.js";
 
 const migrations = [
   readFileSync(new URL("../migrations/0001_init.sql", import.meta.url), "utf8"),
@@ -19,6 +20,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0011_meeting_requests.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0012_gmail_meeting_decisions.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "google-test-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -535,6 +537,131 @@ test("custom time approval checks Google Calendar and sends an invitation only a
   assert.equal(invite.attendees[0].email, "guest@example.org");
   assert.equal(db.sqlite.prepare("SELECT status FROM meeting_requests WHERE id=?").get(id).status, "approved");
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 1);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM booking_notifications WHERE booking_id=?").get(id).n, 4);
+});
+
+test("both host and guest receive a timed reminder for a booked meeting", async () => {
+  await seedGoogle();
+  db.sqlite.prepare("UPDATE google_accounts SET token_expires = ? WHERE id = 1").run(fixedNow + 4 * 86400);
+  const start = fixedNow + 3 * 86400;
+  const id = "a".repeat(24);
+  db.sqlite.prepare("INSERT INTO bookings (id, token_hash, start, end, kind, channel, name, email, notes, status) VALUES (?, ?, ?, ?, 'work', 'video', 'Guest', 'guest@example.org', '', 'booked')")
+    .run(id, "b".repeat(64), start, start + 1800);
+  db.sqlite.prepare("INSERT INTO booking_notifications (id, booking_id, scheduled_start, kind, recipient_role, due_at) VALUES ('host-reminder', ?, ?, 'reminder_24h', 'host', ?), ('guest-reminder', ?, ?, 'reminder_24h', 'guest', ?)")
+    .run(id, start, start - 86400, id, start, start - 86400);
+  Date.now = () => (start - 86400) * 1000;
+  const recipients = [];
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname.endsWith("/messages/send")) {
+      const mime = Buffer.from(JSON.parse(init.body).raw, "base64url").toString();
+      recipients.push(mime.match(/^To: (.*)$/m)[1].trim());
+      return Response.json({ id: "sent-" + recipients.length, threadId: "thread" });
+    }
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  await sendDueBookingReminders(env, "Asia/Kolkata");
+  assert.deepEqual(recipients.sort(), ["guest@example.org", "owner@example.org"]);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM booking_notifications WHERE state='sent'").get().n, 2);
+});
+
+test("meeting request emails the connected owner and accepts only their sent reply", async () => {
+  await seedGoogle();
+  const start = fixedNow + 3 * 86400;
+  let alertRaw = "";
+  let messages = [];
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname.endsWith("/messages/send")) {
+      alertRaw = JSON.parse(init.body).raw;
+      return Response.json({ id: "alert-1", threadId: "thread-1" });
+    }
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages: messages.map((message) => ({ id: message.id })) });
+    if (url.pathname.includes("/messages/")) return Response.json(messages.find((message) => url.pathname.endsWith("/" + message.id)));
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  const requested = await post("/api/meeting-requests", {
+    name: "Guest", email: "guest@example.org", notes: "Ideas", kind: "ideas", channel: "video",
+    start, meetingTitle: "Discuss ideas", turnstileToken: "valid-booking",
+  });
+  assert.equal(requested.response.status, 201);
+  assert.ok(alertRaw);
+  const row = db.sqlite.prepare("SELECT id, alert_sent_at FROM meeting_requests").get();
+  assert.equal(row.alert_sent_at, fixedNow);
+  const reply = (id, labels, from, body) => ({
+    id, labelIds: labels, internalDate: String((fixedNow + 10) * 1000),
+    payload: { headers: [
+      { name: "Subject", value: `Re: PING request ${row.id}` },
+      { name: "From", value: from }, { name: "To", value: "owner@example.org" },
+    ], mimeType: "text/plain", body: { data: Buffer.from(body).toString("base64url") } },
+  });
+  messages = [
+    reply("forged", ["INBOX"], "owner@example.org", "APPROVE"),
+    reply("spoofed-sent", ["SENT"], "attacker@example.org", "APPROVE"),
+    reply("quoted", ["SENT"], "owner@example.org", "Hello\n\nAPPROVE"),
+    reply("actual", ["SENT"], "owner@example.org", "APPROVE\n\nOn Monday, PING wrote:"),
+  ];
+  const decisions = [];
+  assert.equal(await processMeetingDecisions(env, async (id, command, messageId) => decisions.push({ id, command, messageId })), 1);
+  assert.deepEqual(decisions, [{ id: row.id, command: "APPROVE", messageId: "actual" }]);
+});
+
+test("meeting request can be declined by the owner and does not create a booking", async () => {
+  await seedGoogle();
+  const cookie = await adminCookie();
+  googleHandler = async (url) => {
+    if (url.pathname.endsWith("/messages/send")) return Response.json({ id: "sent-mail", threadId: "sent-thread" });
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  const requested = await post("/api/meeting-requests", {
+    name: "Guest", email: "guest@example.org", notes: "", kind: "ideas", channel: "video",
+    start: fixedNow + 3 * 86400, turnstileToken: "valid-booking",
+  });
+  assert.equal(requested.response.status, 201);
+  const id = db.sqlite.prepare("SELECT id FROM meeting_requests").get().id;
+  const denied = await post(`/api/admin/meeting-requests/${id}/decline`, {});
+  assert.equal(denied.response.status, 401);
+  const declined = await post(`/api/admin/meeting-requests/${id}/decline`, {}, { headers: { Cookie: cookie } });
+  assert.equal(declined.response.status, 200);
+  assert.equal(db.sqlite.prepare("SELECT status FROM meeting_requests WHERE id=?").get(id).status, "declined");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 0);
+});
+
+test("scheduled Gmail approval books only after calendar availability and sends guest invitation", async () => {
+  await seedGoogle();
+  const start = fixedNow + 3 * 86400;
+  let sentAlert = false;
+  let invite = null;
+  let reply = null;
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname.endsWith("/messages/send")) { sentAlert = true; return Response.json({ id: "alert", threadId: "thread" }); }
+    if (url.pathname.endsWith("/messages")) return Response.json({ messages: url.searchParams.get("q")?.includes("PING request") && reply ? [{ id: "owner-reply" }] : [] });
+    if (url.pathname.endsWith("/messages/owner-reply")) return Response.json(reply);
+    if (url.pathname.endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: [] } } });
+    if (url.pathname.endsWith("/calendars/primary/events") && init.method === "POST") {
+      invite = JSON.parse(init.body); return Response.json({ id: "event-from-gmail" });
+    }
+    if (url.pathname.includes("/calendars/primary/events?")) return Response.json({ items: [] });
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  const requested = await post("/api/meeting-requests", {
+    name: "Guest", email: "guest@example.org", notes: "Ideas", kind: "ideas", channel: "video",
+    start, turnstileToken: "valid-booking",
+  });
+  assert.equal(requested.response.status, 201);
+  assert.equal(sentAlert, true);
+  const id = db.sqlite.prepare("SELECT id FROM meeting_requests").get().id;
+  reply = {
+    id: "owner-reply", labelIds: ["SENT"], internalDate: String((fixedNow + 20) * 1000),
+    payload: { headers: [
+      { name: "Subject", value: `Re: PING request ${id}` },
+      { name: "From", value: "owner@example.org" }, { name: "To", value: "owner@example.org" },
+    ], mimeType: "text/plain", body: { data: Buffer.from("APPROVE").toString("base64url") } },
+  };
+  const pending = [];
+  worker.scheduled({}, env, { waitUntil: (promise) => pending.push(promise) });
+  await Promise.all(pending);
+  assert.equal(db.sqlite.prepare("SELECT status FROM meeting_requests WHERE id=?").get(id).status, "approved");
+  assert.equal(db.sqlite.prepare("SELECT decision_message_id FROM meeting_requests WHERE id=?").get(id).decision_message_id, "owner-reply");
+  assert.equal(invite.attendees[0].email, "guest@example.org");
 });
 
 test("Calendar cancellation: failed deletion remains retryable and a missing event is treated as removed", async () => {

@@ -1420,7 +1420,7 @@ async function dashboard() {
     if (!data.google.connected) content.append(el("p", "Connect Google Calendar to check free time, add bookings, and invite guests.", "notice-banner"));
     const requests = (data.meetingRequests || []).filter((item) => item.start > Date.now() / 1000);
     const proposals = panel("Suggested times", requests.length ? `${requests.length} to review` : "No requests waiting");
-    if (!requests.length) proposals.append(el("p", "When a guest suggests another time, it will appear here for you to approve.", "muted"));
+    if (!requests.length) proposals.append(el("p", "When a guest suggests another time, PING will email your connected Gmail account. Reply APPROVE or DECLINE from Gmail.", "muted"));
     for (const item of requests) {
       const row = el("article", undefined, "meeting-row");
       const copy = el("div", undefined, "meeting-copy");

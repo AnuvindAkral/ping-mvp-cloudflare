@@ -5,6 +5,7 @@ import { archiveContact, deleteContact, deleteDraft, exportWorkspace, listContac
 import { emailSummary, exportSentMailPage, handleUnsubscribe, listPendingSends, listSentMail, recordOpenPixel, sendTrackedEmail, sentMailDetail, suppressEmail, syncRecentSentMail, syncSentPage } from "./google-mail.js";
 import { calendarBusyForDay, calendarBusyForRange, listCalendarEvents, syncBookingCalendarEvent, updateBookingCalendarEvent, deleteBookingCalendarEvent } from "./google-calendar.js";
 import { completeExperiment, createExperiment, listExperiments } from "./experiments.js";
+import { cancelBookingReminders, processMeetingDecisions, queueBookingReminders, retryMeetingRequestAlerts, sendDueBookingReminders, sendMeetingMail, sendMeetingRequestAlert } from "./meeting-mail.js";
 
 const DEFAULT = Object.freeze({
   hostName: "PING host",
@@ -649,6 +650,7 @@ async function book(request, env, body) {
   const calendar = await syncBookingCalendarEvent(env, {
     id, start, end, kind, channel, name, email, hostName: settings.hostName, manageUrl: manageUrl.toString(), ...details,
   }, settings.zone);
+  await queueBookingReminders(env, id, start);
   const activeForGuest = await env.DB.prepare("SELECT COUNT(*) AS total FROM bookings WHERE status = 'booked' AND lower(email) = ? AND start > ?")
     .bind(email, now).first();
   return json({ id, token, start, end, kind, channel, status: "booked", calendarSync: calendar.status,
@@ -685,10 +687,13 @@ async function requestMeeting(request, env, body) {
     "INSERT INTO meeting_requests (id, start, end, kind, channel, name, email, notes, details_ciphertext, status, created) "
     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
   ).bind(id, start, start + duration, body.kind, channel, name, email, notes, await seal(env, details), now).run();
+  const { settings } = await settingsSnapshot(env.DB);
+  try { await sendMeetingRequestAlert(env, { id, start, kind: body.kind, channel, name, email, notes, details }, settings.zone); }
+  catch { /* scheduled delivery retries while the request remains pending */ }
   return { status: "requested", start, kind: body.kind };
 }
 
-async function approveMeetingRequest(request, env, id) {
+async function approveMeetingRequest(request, env, id, decisionMessageId = null) {
   const row = await env.DB.prepare("SELECT * FROM meeting_requests WHERE id = ? AND status = 'pending'").bind(id).first();
   if (!row) fail(404, "Pending request not found.");
   const now = Math.floor(Date.now() / 1000);
@@ -716,7 +721,8 @@ async function approveMeetingRequest(request, env, id) {
     row.start, gap, row.end, gap, row.start, gap, row.end, gap,
     midnight, nextMidnight, settings.limit, row.email.toLowerCase(), now).run();
   if (Number(inserted.meta?.changes || 0) !== 1) fail(409, "That time conflicts with another meeting or the guest's booking limit.");
-  await env.DB.prepare("UPDATE meeting_requests SET status = 'approved' WHERE id = ?").bind(id).run();
+  await env.DB.prepare("UPDATE meeting_requests SET status = 'approved', decision_message_id = ?, decided_at = ? WHERE id = ?")
+    .bind(decisionMessageId, now, id).run();
   const details = await unseal(env, row.details_ciphertext);
   const manageUrl = new URL("/manage", request.url);
   manageUrl.hash = encodeURIComponent(id) + ":" + encodeURIComponent(token);
@@ -724,7 +730,18 @@ async function approveMeetingRequest(request, env, id) {
     id, start: row.start, end: row.end, kind: row.kind, channel: row.channel, name: row.name,
     email: row.email, hostName: settings.hostName, manageUrl: manageUrl.toString(), ...details,
   }, settings.zone);
+  await queueBookingReminders(env, id, row.start);
   return { status: "approved", calendarSync: calendar.status };
+}
+
+async function declineMeetingRequest(env, id, decisionMessageId = null) {
+  const row = await env.DB.prepare("UPDATE meeting_requests SET status = 'declined', decision_message_id = ?, decided_at = ? WHERE id = ? AND status = 'pending' RETURNING name, email")
+    .bind(decisionMessageId, Math.floor(Date.now() / 1000), id).first();
+  if (!row) fail(404, "Pending request not found.");
+  try {
+    await sendMeetingMail(env, row.email, "About your meeting request", `Hi ${row.name},\n\nI can't make the time you suggested. You can choose another time here: ${env.PING_PUBLIC_ORIGIN || "https://ping-mvp.anuvindakral.workers.dev"}\n\nThanks,\nPING`);
+  } catch { /* the decision stays declined; a mail delivery failure must not book it */ }
+  return { status: "declined" };
 }
 
 async function reschedule(request, env, body) {
@@ -763,6 +780,8 @@ async function reschedule(request, env, body) {
   manageUrl.hash = encodeURIComponent(row.id) + ":" + encodeURIComponent(body.token);
   const guestDetails = row.guest_details_ciphertext ? await unseal(env, row.guest_details_ciphertext) : {};
   const calendar = await updateBookingCalendarEvent(env, { ...row, ...guestDetails, start, end, manageUrl: manageUrl.toString() }, settings.zone);
+  await cancelBookingReminders(env, row.id);
+  await queueBookingReminders(env, row.id, start);
   return { id: row.id, start, end, kind: row.kind, channel: row.channel, status: "booked", calendarSync: calendar.status, meetLink: calendar.meetLink || "" };
 }
 
@@ -855,6 +874,8 @@ async function adminDashboard(env) {
 async function adminPost(env, path, body, request, context, sessionHash) {
   const approveRequest = /^\/api\/admin\/meeting-requests\/([a-f0-9]{24})\/approve$/.exec(path);
   if (approveRequest) return approveMeetingRequest(request, env, approveRequest[1]);
+  const declineRequest = /^\/api\/admin\/meeting-requests\/([a-f0-9]{24})\/decline$/.exec(path);
+  if (declineRequest) return declineMeetingRequest(env, declineRequest[1]);
   if (path === "/api/admin/contacts") return saveContact(env, body);
   if (path === "/api/admin/contacts/archive") return archiveContact(env, body);
   if (path === "/api/admin/contacts/delete") return deleteContact(env, body);
@@ -1068,6 +1089,7 @@ async function routeApi(request, env, url, context) {
     await env.DB.prepare("UPDATE bookings SET status = 'cancelled' WHERE id = ? AND token_hash = ?")
       .bind(row.id, row.token_hash)
       .run();
+    await cancelBookingReminders(env, row.id);
     const calendar = await deleteBookingCalendarEvent(env, row);
     return json({ status: "cancelled", calendarSync: calendar.status });
   }
@@ -1161,6 +1183,15 @@ export default {
   },
   scheduled(_event, env, context) {
     context.waitUntil(syncRecentSentMail(env).catch(() => undefined));
+    context.waitUntil((async () => {
+      const { settings } = await settingsSnapshot(env.DB);
+      await retryMeetingRequestAlerts(env, settings.zone).catch(() => undefined);
+      await processMeetingDecisions(env, async (id, decision, messageId) => {
+        if (decision === "DECLINE") return declineMeetingRequest(env, id, messageId);
+        return approveMeetingRequest(new Request(env.PING_PUBLIC_ORIGIN || "https://ping-mvp.anuvindakral.workers.dev"), env, id, messageId);
+      }).catch(() => undefined);
+      await sendDueBookingReminders(env, settings.zone).catch(() => undefined);
+    })().catch(() => undefined));
   },
 };
 

@@ -17,6 +17,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0011_meeting_requests.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0012_gmail_meeting_decisions.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "test-only-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
