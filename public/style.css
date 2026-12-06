@@ -331,7 +331,7 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .slot-loading, .empty-slots { grid-column: 1 / -1; margin: 0; padding: 12px; color: var(--guest-muted); background: var(--guest-paper); border: 1px solid oklch(25% .035 250 / 10%); border-radius: 8px; font-size: 13px; line-height: 1.45; }
 .guest-details { margin-top: 24px; padding-top: 24px; border-top: 1px solid oklch(25% .035 250 / 12%); }
 .guest-details[hidden], .booking-progress[hidden], .booking-step[hidden], .note-instead[hidden] { display: none; }
-.details-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.details-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 12px; }
 .booking-card label { display: grid; gap: var(--guest-space-2); margin: 0 0 12px; color: var(--guest-ink); font-size: 13px; font-weight: 500; line-height: 1.4; }
 .booking-card input, .booking-card textarea { display: block; min-height: 46px; margin-top: 0; padding: 10px 11px; font-size: 16px; }
 .booking-card input.email-invalid { border-color: oklch(53% .16 27 / 72%); }
@@ -416,7 +416,8 @@ sub, sup { line-height: 0; }
 }
 
 .booking-card .details-fields { gap: var(--guest-space-3) var(--guest-space-4); }
-.booking-card .details-fields > label { margin: 0; }
+.booking-card .details-fields > label { align-content: start; margin: 0; }
+.booking-card .details-fields > label > input { height: 46px; }
 .booking-card .email-hint { margin: var(--guest-space-2) 0 var(--guest-space-5); }
 .booking-card .details-fields > label > .email-hint { margin: 0; font-weight: 400; }
 .booking-card .details-fields > label > .email-retry { justify-self: start; margin: 0; }
