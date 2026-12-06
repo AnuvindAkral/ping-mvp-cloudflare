@@ -1,4 +1,4 @@
-import { GoogleError, disconnectGoogle, finishGoogleOAuth, googleStatus, hashRecipient, seal, startGoogleOAuth, unseal } from "./google-crypto.js";
+import { GoogleError, accountRow, disconnectGoogle, finishGoogleOAuth, googleStatus, hashRecipient, seal, startGoogleOAuth, unseal } from "./google-crypto.js";
 import { readJsonCapped } from "./http-json.js";
 import { createGmailDraft, createGmailDraftBatch } from "./google-mail.js";
 import { archiveContact, deleteContact, deleteDraft, exportWorkspace, listContacts, listDrafts, outreachSummary, saveContact, saveDraft } from "./outreach-workspace.js";
@@ -655,6 +655,78 @@ async function book(request, env, body) {
     meetLink: calendar.meetLink || "", additionalBookingAvailable: Number(activeForGuest?.total || 0) < 2 });
 }
 
+async function requestMeeting(request, env, body) {
+  await verifyTurnstile(request, env, body.turnstileToken, "booking");
+  const { name, email, notes } = validContact(body);
+  await requireRoutableEmail(email);
+  validateKind(body.kind);
+  const details = validMeetingDetails(body, body.kind);
+  const start = body.start;
+  const channel = body.channel;
+  const now = Math.floor(Date.now() / 1000);
+  const duration = TYPES[body.kind][1] * 60;
+  if (!Number.isSafeInteger(start) || start < now + 3600 || start > now + 60 * 86400 || start % 60 !== 0) {
+    fail(400, "Choose a future time within the next 60 days.");
+  }
+  if (!["video", "phone", "in-person"].includes(channel) || (body.kind === "coffee") !== (channel === "in-person")) {
+    fail(400, "Choose a meeting format.");
+  }
+  await env.DB.prepare("DELETE FROM meeting_requests WHERE status = 'pending' AND start < ?")
+    .bind(now - 30 * 86400).run();
+  const existing = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM meeting_requests WHERE lower(email) = ? AND status = 'pending' AND start > ?",
+  ).bind(email, now).first();
+  if (Number(existing?.total || 0) >= 2) fail(409, "You already have two pending time requests.");
+  const queue = await env.DB.prepare("SELECT COUNT(*) AS total FROM meeting_requests WHERE status = 'pending' AND start > ?")
+    .bind(now).first();
+  if (Number(queue?.total || 0) >= 200) fail(429, "Too many time requests are waiting. Please try again later.");
+  const id = safeId();
+  await env.DB.prepare(
+    "INSERT INTO meeting_requests (id, start, end, kind, channel, name, email, notes, details_ciphertext, status, created) "
+    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+  ).bind(id, start, start + duration, body.kind, channel, name, email, notes, await seal(env, details), now).run();
+  return { status: "requested", start, kind: body.kind };
+}
+
+async function approveMeetingRequest(request, env, id) {
+  const row = await env.DB.prepare("SELECT * FROM meeting_requests WHERE id = ? AND status = 'pending'").bind(id).first();
+  if (!row) fail(404, "Pending request not found.");
+  const now = Math.floor(Date.now() / 1000);
+  if (row.start < now + 60) fail(409, "This proposed time is too close or has passed.");
+  if (!(await accountRow(env.DB))) fail(409, "Connect Google Calendar before approving a request.");
+  const { settings } = await settingsSnapshot(env.DB);
+  const gap = Math.max(settings.before, settings.after) * 60;
+  const rangeStart = row.start - gap;
+  const rangeEnd = row.end + gap;
+  const calendarBusy = await calendarBusyForRange(env, rangeStart, rangeEnd);
+  if (calendarBusy.some((busy) => rangeStart < busy.end && rangeEnd > busy.start)) fail(409, "Google Calendar is busy at that time.");
+  const token = randomToken();
+  const day = dateInZone(row.start, settings.zone);
+  const midnight = wallTimeToSeconds(day, 0, 0, settings.zone);
+  const nextMidnight = wallTimeToSeconds(addDays(day, 1), 0, 0, settings.zone);
+  const inserted = await env.DB.prepare(
+    "INSERT OR IGNORE INTO bookings (id, token_hash, start, end, kind, channel, name, email, notes, status, host_name, guest_details_ciphertext) "
+    + "SELECT id, ?, start, end, kind, channel, name, email, notes, 'booked', ?, details_ciphertext FROM meeting_requests "
+    + "WHERE id = ? AND status = 'pending' "
+    + "AND NOT EXISTS (SELECT 1 FROM bookings WHERE status = 'booked' AND ? < end + ? AND ? > start - ?) "
+    + "AND NOT EXISTS (SELECT 1 FROM blocks WHERE ? < end + ? AND ? > start - ?) "
+    + "AND (SELECT COUNT(*) FROM bookings WHERE status = 'booked' AND start >= ? AND start < ?) < ? "
+    + "AND (SELECT COUNT(*) FROM bookings WHERE status = 'booked' AND lower(email) = ? AND start > ?) < 2",
+  ).bind(hex(await digest(token)), settings.hostName, id,
+    row.start, gap, row.end, gap, row.start, gap, row.end, gap,
+    midnight, nextMidnight, settings.limit, row.email.toLowerCase(), now).run();
+  if (Number(inserted.meta?.changes || 0) !== 1) fail(409, "That time conflicts with another meeting or the guest's booking limit.");
+  await env.DB.prepare("UPDATE meeting_requests SET status = 'approved' WHERE id = ?").bind(id).run();
+  const details = await unseal(env, row.details_ciphertext);
+  const manageUrl = new URL("/manage", request.url);
+  manageUrl.hash = encodeURIComponent(id) + ":" + encodeURIComponent(token);
+  const calendar = await syncBookingCalendarEvent(env, {
+    id, start: row.start, end: row.end, kind: row.kind, channel: row.channel, name: row.name,
+    email: row.email, hostName: settings.hostName, manageUrl: manageUrl.toString(), ...details,
+  }, settings.zone);
+  return { status: "approved", calendarSync: calendar.status };
+}
+
 async function reschedule(request, env, body) {
   const start = body.start;
   if (!Number.isSafeInteger(start)) fail(400, "Invalid time.");
@@ -711,9 +783,10 @@ async function addBlock(env, body) {
 }
 
 async function adminDashboard(env) {
-  const [snapshot, bookings, blocks, messages, outcomes, google, emails, emailStats, pendingSends, contacts, drafts, experiments] = await Promise.all([
+  const [snapshot, bookings, meetingRequests, blocks, messages, outcomes, google, emails, emailStats, pendingSends, contacts, drafts, experiments] = await Promise.all([
     settingsSnapshot(env.DB),
     env.DB.prepare("SELECT id, start, end, kind, channel, name, email, notes, status, host_name, guest_details_ciphertext, calendar_event_id, calendar_sync_status FROM bookings ORDER BY start").all(),
+    env.DB.prepare("SELECT id, start, end, kind, channel, name, email, notes, details_ciphertext, created FROM meeting_requests WHERE status = 'pending' AND start > ? ORDER BY created DESC LIMIT 40").bind(Math.floor(Date.now() / 1000)).all(),
     env.DB.prepare("SELECT id, start, end, label FROM blocks ORDER BY start").all(),
     env.DB.prepare("SELECT id, name, email, notes, created FROM messages ORDER BY created DESC").all(),
     env.DB.prepare("SELECT booking_id, outcome, next_action FROM outcomes").all(),
@@ -755,6 +828,14 @@ async function adminDashboard(env) {
   return {
     settings: snapshot.settings,
     bookings: bookingRows,
+    meetingRequests: await Promise.all((meetingRequests.results || []).map(async (row) => {
+      const details = await unseal(env, row.details_ciphertext);
+      return { id: row.id, start: row.start, end: row.end, kind: row.kind, channel: row.channel,
+        name: row.name, email: row.email, notes: row.notes, created: row.created,
+        meetingTitle: details.meetingTitle || "", agenda: details.agenda || "",
+        locationLabel: details.locationLabel || "", locationUrl: details.locationUrl || "",
+        resourceUrl: details.resourceUrl || "" };
+    })),
     blocks: blocks.results || [],
     messages: messages.results || [],
     outcomes: outcomeMap,
@@ -772,6 +853,8 @@ async function adminDashboard(env) {
 }
 
 async function adminPost(env, path, body, request, context, sessionHash) {
+  const approveRequest = /^\/api\/admin\/meeting-requests\/([a-f0-9]{24})\/approve$/.exec(path);
+  if (approveRequest) return approveMeetingRequest(request, env, approveRequest[1]);
   if (path === "/api/admin/contacts") return saveContact(env, body);
   if (path === "/api/admin/contacts/archive") return archiveContact(env, body);
   if (path === "/api/admin/contacts/delete") return deleteContact(env, body);
@@ -949,6 +1032,7 @@ async function routeApi(request, env, url, context) {
   await limit(env.WRITE_LIMITER, request);
   const body = await readJson(request);
   if (path === "/api/book") return book(request, env, body);
+  if (path === "/api/meeting-requests") return json(await requestMeeting(request, env, body), 201);
   if (path === "/api/message") {
     await verifyTurnstile(request, env, body.turnstileToken, "message");
     const contact = validContact(body);

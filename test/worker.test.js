@@ -16,6 +16,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0008_guest_booking_details.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0011_meeting_requests.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "test-only-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -239,6 +240,29 @@ test("booking saves the title, agenda, shared link, and offline location", async
   assert.equal(dashboard.body.bookings[0].agenda, "Talk through onboarding and first users.");
   assert.equal(dashboard.body.bookings[0].location_label, "Cafe Central");
   assert.equal("guest_details_ciphertext" in dashboard.body.bookings[0], false);
+});
+
+test("custom time is only a request until the host approves it", async () => {
+  const start = fixedNow + 3 * 86400;
+  const payload = { name: "Guest", email: "guest@example.org", notes: "A short discussion", kind: "coffee",
+    channel: "in-person", start, locationLabel: "Cafe Central", locationUrl: "https://maps.google.com/maps?q=Cafe", turnstileToken: "valid-booking" };
+  const requested = await post("/api/meeting-requests", payload);
+  assert.equal(requested.response.status, 201);
+  assert.equal(requested.body.status, "requested");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 0);
+  const cookie = await adminCookie();
+  const dashboard = await call("/api/admin/dashboard", { headers: { Cookie: cookie } });
+  assert.equal(dashboard.body.meetingRequests.length, 1);
+  assert.equal(dashboard.body.meetingRequests[0].locationLabel, "Cafe Central");
+  const id = dashboard.body.meetingRequests[0].id;
+  const denied = await post(`/api/admin/meeting-requests/${id}/approve`, {});
+  assert.equal(denied.response.status, 401);
+  const disconnected = await post(`/api/admin/meeting-requests/${id}/approve`, {}, { headers: { Cookie: cookie } });
+  assert.equal(disconnected.response.status, 409);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 0);
+  await post("/api/meeting-requests", { ...payload, start: start + 86400 });
+  const third = await post("/api/meeting-requests", { ...payload, start: start + 2 * 86400 });
+  assert.equal(third.response.status, 409);
 });
 
 test("offline bookings require a place and only accept secure links", async () => {

@@ -18,6 +18,7 @@ const migrations = [
   readFileSync(new URL("../migrations/0008_guest_booking_details.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0009_tracked_gmail_drafts.sql", import.meta.url), "utf8"),
   readFileSync(new URL("../migrations/0010_mail_sync_lock.sql", import.meta.url), "utf8"),
+  readFileSync(new URL("../migrations/0011_meeting_requests.sql", import.meta.url), "utf8"),
 ];
 const PASSWORD = "google-test-admin-password-".padEnd(40, "x");
 const fixedNow = Math.floor(Date.parse("2026-12-07T03:00:00Z") / 1000);
@@ -501,6 +502,39 @@ test("Calendar: free/busy hides a busy time, encrypts cache, and reuses it brief
   const second = await call(path);
   assert.equal(second.body.slots.includes(slot), false);
   assert.equal(freeBusyCalls, 1);
+});
+
+test("custom time approval checks Google Calendar and sends an invitation only after approval", async () => {
+  await seedGoogle();
+  const cookie = await adminCookie();
+  const start = fixedNow + 3 * 86400;
+  let busy = true;
+  let invite = null;
+  googleHandler = async (url, init = {}) => {
+    if (url.pathname.endsWith("/freeBusy")) return Response.json({ calendars: { primary: { busy: busy ? [{
+      start: new Date(start * 1000).toISOString(), end: new Date((start + 1800) * 1000).toISOString(),
+    }] : [] } } });
+    if (url.pathname.endsWith("/calendars/primary/events") && init.method === "POST") {
+      invite = JSON.parse(init.body);
+      return Response.json({ id: "approved-event" });
+    }
+    if (url.pathname.includes("/calendars/primary/events?")) return Response.json({ items: [] });
+    throw new Error("Unexpected Google request: " + url.pathname);
+  };
+  const requested = await post("/api/meeting-requests", { name: "Guest", email: "guest@example.org", notes: "Ideas",
+    kind: "ideas", channel: "video", start, meetingTitle: "Discuss ideas", turnstileToken: "valid-booking" });
+  assert.equal(requested.response.status, 201);
+  const id = db.sqlite.prepare("SELECT id FROM meeting_requests").get().id;
+  const blocked = await post(`/api/admin/meeting-requests/${id}/approve`, {}, { headers: { Cookie: cookie } });
+  assert.equal(blocked.response.status, 409);
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 0);
+  busy = false;
+  const approved = await post(`/api/admin/meeting-requests/${id}/approve`, {}, { headers: { Cookie: cookie } });
+  assert.equal(approved.response.status, 200);
+  assert.equal(approved.body.calendarSync, "synced");
+  assert.equal(invite.attendees[0].email, "guest@example.org");
+  assert.equal(db.sqlite.prepare("SELECT status FROM meeting_requests WHERE id=?").get(id).status, "approved");
+  assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM bookings").get().n, 1);
 });
 
 test("Calendar cancellation: failed deletion remains retryable and a missing event is treated as removed", async () => {

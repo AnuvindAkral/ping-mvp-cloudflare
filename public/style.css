@@ -345,6 +345,10 @@ button.nav-item.active { color: var(--green-strong); background: #e3ece3; border
 .email-hint { margin: 0 0 12px; }
 .booking-card textarea { min-height: 84px; }
 .optional-note { margin: 0 0 13px; }
+.custom-time { margin: 14px 0 0; padding: 12px 0; border-top: 1px solid oklch(25% .035 250 / 12%); }
+.custom-time summary { min-height: 44px; color: var(--guest-accent-dark); cursor: pointer; font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: .2em; }
+.custom-time label { max-width: 360px; }
+.custom-time > .fine-print { margin: 4px 0 14px; }
 .optional-note summary { display: inline-flex; align-items: center; min-height: 40px; color: var(--guest-accent-dark); cursor: pointer; font-size: 13px; font-weight: 500; text-decoration: underline; text-underline-offset: .2em; }
 .optional-note label { margin-top: 4px; }
 .booking-card .turnstile-slot { min-height: 66px; margin: 8px 0; }

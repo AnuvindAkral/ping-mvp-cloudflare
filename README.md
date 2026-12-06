@@ -13,6 +13,7 @@ Each installation runs in its owner's Cloudflare account, uses a private D1 data
 - Prepares up to 30 personalized tracked Gmail drafts at a time from active contacts. Edit each recipient, subject, and body in Gmail; the connected Google account or one of its configured send-as identities supplies the sender address.
 - Checks Google Calendar free/busy before offering or confirming booking times.
 - Adds a private event to the host's primary calendar and emails the guest an invitation. For video meetings, PING asks Google Calendar to create a Meet link.
+- Lets guests suggest a different time and share a coffee place, Maps link, agenda, or deck. The request appears in the private Meetings dashboard. The host can approve it after PING checks calendar availability and booking limits; only then does Google Calendar send an invitation. Requests are not bookings.
 - Lets guests add a meeting title, agenda, optional HTTPS link/deck, and for coffee, a place name or Google Maps link. These details are encrypted in D1 and added to the Google Calendar invitation.
 - Limits each normalized email address to two future active reservations; guests can reschedule or cancel either reservation.
 - Provides guest rescheduling and cancellation, manual busy blocks, private meeting notes, and simple booking outcomes.

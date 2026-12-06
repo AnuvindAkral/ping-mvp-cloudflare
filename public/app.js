@@ -134,6 +134,7 @@ async function publicPage() {
 
   let kind = null;
   let chosen = null;
+  let proposed = null;
   let requestNumber = 0;
   let activeWidget = null;
   let challengeToken = "";
@@ -166,6 +167,7 @@ async function publicPage() {
     challengeToken = "";
     kind = nextKind;
     chosen = null;
+    proposed = null;
     for (const choice of choices.children) {
       const selected = choice.dataset.kind === kind;
       choice.classList.toggle("selected", selected);
@@ -265,8 +267,32 @@ async function publicPage() {
       selection.setAttribute("aria-live", "polite");
       add(timesBlock, slotList, moreSlots, selection);
       body.append(dateSlot);
+      const alternate = el("details", undefined, "custom-time");
+      alternate.append(el("summary", "Need another time? Suggest one"));
+      const proposedInput = field(alternate, "Your suggested date and time", "datetime-local");
+      proposedInput.required = false;
+      const earliest = new Date(Date.now() + 3660000);
+      earliest.setSeconds(0, 0);
+      proposedInput.min = `${earliest.getFullYear()}-${String(earliest.getMonth() + 1).padStart(2, "0")}-${String(earliest.getDate()).padStart(2, "0")}T${String(earliest.getHours()).padStart(2, "0")}:${String(earliest.getMinutes()).padStart(2, "0")}`;
+      alternate.append(el("p", `Shown in ${visitorZone}. This is a request; ${hostName} will check availability before confirming.`, "fine-print"));
+      const propose = btn("Continue with this time", () => {
+        const timestamp = Math.floor(new Date(proposedInput.value).getTime() / 1000);
+        if (!proposedInput.value || !Number.isSafeInteger(timestamp) || !proposedInput.checkValidity()) { selection.textContent = "Choose a date and time at least an hour from now."; return; }
+        proposed = timestamp;
+        chosen = null;
+        selection.textContent = "Ready to suggest: " + fmt(timestamp) + ". The host will review it after you send the request.";
+        details.hidden = false;
+        submit.textContent = "Send time request";
+        updateProgress(2);
+        details.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        name.focus({ preventScroll: true });
+        beginChallenge();
+      }, "secondary");
+      alternate.append(propose);
+      body.append(alternate);
       const load = async (preferred = null) => {
         chosen = null;
+        proposed = null;
         details.hidden = true;
         const currentRequest = ++requestNumber;
         slotList.replaceChildren(el("p", "Checking the calendar…", "slot-loading"));
@@ -288,6 +314,8 @@ async function publicPage() {
             const date = new Date(timestamp * 1000);
             const choice = btn(date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }), () => {
               chosen = timestamp;
+              proposed = null;
+              submit.textContent = "Book this time";
               selection.textContent = `${date.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })} at ${date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })} · ${visitorZone}`;
               for (const child of allChoices) {
                 const selected = child === choice;
@@ -426,7 +454,19 @@ async function publicPage() {
           body.replaceChildren(el("h2", "Thanks for your note."), el("p", hostName + " has it and can reply to your email."));
           return;
         }
-        if (!chosen) throw new Error("Choose an available time first.");
+        if (!chosen && !proposed) throw new Error("Choose an available time or suggest another.");
+        if (proposed) {
+          await api("/api/meeting-requests", {
+            ...payload, kind, start: proposed, channel: channel.value,
+            meetingTitle: meetingTitle.value, agenda: agenda.value, resourceUrl: resourceUrl.value,
+            locationLabel: locationLabel?.value || "", locationUrl: locationUrl?.value || "",
+          });
+          if (activeWidget && window.turnstile) window.turnstile.remove(activeWidget);
+          activeWidget = null;
+          body.replaceChildren(el("h2", "Time suggested."),
+            el("p", `${hostName} will check ${fmt(proposed)} and send a calendar invitation if the time works. This request has not booked a meeting yet.`, "confirmation-note"));
+          return;
+        }
         const booking = await api("/api/book", {
           ...payload, kind, start: chosen, channel: channel.value,
           meetingTitle: meetingTitle.value, agenda: agenda.value, resourceUrl: resourceUrl.value,
@@ -809,6 +849,13 @@ async function dashboard() {
     else followups.append(el("p", "Set a follow-up date on a person to keep the next step here. PING never sends a follow-up automatically.", "muted"));
     content.append(followups);
     const sent = data.emails || [];
+    const pendingRequests = (data.meetingRequests || []).filter((item) => item.start > Date.now() / 1000);
+    if (pendingRequests.length) {
+      const waiting = panel("Time requests", `${pendingRequests.length} waiting for you`);
+      waiting.append(el("p", "Guests have suggested times. Review them before a calendar invitation is sent.", "muted"),
+        btn("Review requests", () => { view = "Meetings"; draw(); }, "primary compact"));
+      content.append(waiting);
+    }
     const upcoming = (data.bookings || []).filter((b) => b.status === "booked" && b.start >= Date.now() / 1000);
     const metrics = el("div", undefined, "metric-grid");
     const items = [
@@ -1371,6 +1418,34 @@ async function dashboard() {
   function drawMeetings() {
     heading("MEETINGS", "Keep the handoff clear.", "PING bookings and the next two weeks on your primary calendar.");
     if (!data.google.connected) content.append(el("p", "Connect Google Calendar to check free time, add bookings, and invite guests.", "notice-banner"));
+    const requests = (data.meetingRequests || []).filter((item) => item.start > Date.now() / 1000);
+    const proposals = panel("Suggested times", requests.length ? `${requests.length} to review` : "No requests waiting");
+    if (!requests.length) proposals.append(el("p", "When a guest suggests another time, it will appear here for you to approve.", "muted"));
+    for (const item of requests) {
+      const row = el("article", undefined, "meeting-row");
+      const copy = el("div", undefined, "meeting-copy");
+      copy.append(el("strong", item.meetingTitle || item.kind),
+        el("span", `${item.name} · ${item.email}`),
+        el("p", `${fmt(item.start)} · ${item.channel}`, "meeting-agenda"));
+      if (item.agenda || item.notes) copy.append(el("p", item.agenda || item.notes, "meeting-agenda"));
+      if (item.locationLabel) copy.append(el("p", item.locationLabel, "meeting-agenda"));
+      if (item.locationUrl) { const link = el("a", "View location"); link.href = item.locationUrl; link.target = "_blank"; link.rel = "noopener noreferrer"; copy.append(link); }
+      if (item.resourceUrl) { const link = el("a", "Open shared link"); link.href = item.resourceUrl; link.target = "_blank"; link.rel = "noopener noreferrer"; copy.append(link); }
+      const approve = btn("Check and approve", async () => {
+        approve.disabled = true;
+        try {
+          const result = await api(`/api/admin/meeting-requests/${encodeURIComponent(item.id)}/approve`, {});
+          bannerText = result.calendarSync === "synced"
+            ? "Meeting approved. Google Calendar sent the invitation to the guest."
+            : "Meeting approved, but the calendar invitation needs a retry from Meetings.";
+          await refresh();
+        } catch (problem) { bannerText = problem.message; draw(); }
+        finally { approve.disabled = false; }
+      }, "secondary compact");
+      row.append(copy, approve);
+      proposals.append(row);
+    }
+    content.append(proposals);
     const upcoming = (data.bookings || []).filter((b) => b.status === "booked" && b.start >= Date.now() / 1000);
     const bookings = panel("PING bookings", upcoming.length + " upcoming");
     if (upcoming.length) upcoming.forEach((b) => bookings.append(meetingRow(b)));
