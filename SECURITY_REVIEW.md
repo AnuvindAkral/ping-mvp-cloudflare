@@ -1,6 +1,6 @@
 # PING security and launch review
 
-**Status: Incomplete.** This is a source review and account-configuration check, not a security clearance. No confirmed unauthorized data access was established. The booking race and production routing fixes are deployed. The current Cloudflare account has two-factor authentication disabled. Production Worker secret binding names were checked without reading values; all six required bindings are present.
+**Status: Incomplete.** This is a source review and account-configuration check, not a security clearance. No confirmed unauthorized data access was established. The booking race and production routing fixes are deployed. On 2026-12-06, the connected Cloudflare user's two-factor authentication was enabled, but account-wide enforcement and Cloudflare Access for the admin paths were not enabled. Production Worker secret binding names were checked without reading values; all six required bindings are present.
 
 ## Scope
 
@@ -29,7 +29,7 @@ The app is a single-owner Worker with D1. It does not implement GraphQL, SAML, M
 
 ## Account and data risks still open
 
-- Cloudflare API inspection showed two-factor authentication disabled for the signed-in user and account enforcement disabled. Turn on 2FA in the Cloudflare account before relying on it to protect Worker secrets and D1. I did not change account security settings.
+- Cloudflare API inspection on 2026-12-06 showed two-factor authentication enabled for the signed-in user, while account-wide enforcement was disabled. Cloudflare Access is not enabled for this account, so the admin sign-in page is publicly reachable; private admin data still requires the application password and signed session. Protecting only the admin paths with Access requires Zero Trust onboarding.
 - The production Worker has the six required secret binding names (`PING_ADMIN_PASSWORD`, Turnstile site and secret keys, Google client ID and secret, and the data encryption key). Only binding names were inspected; values were not fetched or printed. This confirms presence, not correctness or successful OAuth/Turnstile operation.
 - Booking names, email addresses, notes and visitor messages are ordinary D1 values, not app-encrypted. Restrict Cloudflare account access and avoid putting sensitive details in booking notes.
 - D1 Time Travel provides up to seven days of point-in-time recovery on the Workers Free plan for supported production storage. The current database storage version and retention were not checked. The PING encryption key is separate; back it up securely or encrypted records may become unreadable after a key loss.
@@ -40,6 +40,6 @@ The app is a single-owner Worker with D1. It does not implement GraphQL, SAML, M
 
 ## Validation status
 
-The latest local run passed all 76 tests and the Cloudflare production build; `git diff --check` passed. Release commit `de8d59d` is on GitHub. Cloudflare deployment `9b3ff5d1-06aa-4e43-a5d0-78eae407eddc` serves version `d1ee2567-00ef-4017-a047-c5fe25fe10ee` to 100% of traffic. The public homepage and sitemap were fetched successfully. The fetch tool was blocked by the site's own robots rules for `/api/` and `/healthz`; browser end-to-end checks, independent review, formal coverage ledger and report validators remain incomplete. No conclusion here proves that the deployed service cannot be hacked or that there are no data leaks.
+The latest local run passed all 93 tests and the Cloudflare production build; `git diff --check` passed. Release commit `ffcaebb` is on GitHub. Cloudflare deployment `ebe654fc-8c4c-49ae-a4d6-9c72f0ba0151` serves version `9a016d05-b6dc-48de-bb8c-beb4f3d725f6` to 100% of traffic. The live guest booking steps and public admin sign-in page were inspected in a browser without creating a booking. The production database reported one connected Google account row and three confirmed bookings, without disclosing their contents. Real booking, Google invitation, OAuth refresh, Turnstile, and notification flows were not exercised against production. Independent review, formal coverage ledger and report validators remain incomplete. No conclusion here proves that the deployed service cannot be hacked or that there are no data leaks.
 
 The source review is recorded in this file. Re-run the tests, build, rendered browser checks and account review after the changes are executed in the required isolated environment.
