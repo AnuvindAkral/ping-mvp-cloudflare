@@ -556,7 +556,7 @@ async function publicPage() {
       emailStatus.textContent = emailDomainState === "checking"
         ? "Checking email…"
         : emailDomainState === "routable"
-          ? "Email format verified."
+          ? "Email format looks right."
           : emailDomainState === "no-route"
             ? "Enter a valid email address. Check for a typo."
             : emailDomainState === "unavailable"

@@ -307,7 +307,8 @@ test("booking page has no email-code or calendar-file step", () => {
   assert.match(frontend, /email\.pattern =/);
   assert.match(frontend, /Enter a valid email address/);
   assert.match(frontend, /api\(`\/api\/email-domain\?domain=/);
-  assert.match(frontend, /Email format verified/);
+  assert.match(frontend, /Email format looks right/);
+  assert.doesNotMatch(frontend, /Email format verified/);
   assert.doesNotMatch(frontend, /mail-routing DNS|specific inbox/);
   assert.match(frontend, /submit\.disabled = submitting \|\|/);
   assert.match(frontend, /Book this time/);
