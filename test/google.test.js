@@ -551,16 +551,20 @@ test("both host and guest receive a timed reminder for a booked meeting", async 
     .run(id, start, start - 86400, id, start, start - 86400);
   Date.now = () => (start - 86400) * 1000;
   const recipients = [];
+  const deliveredMime = [];
   googleHandler = async (url, init = {}) => {
     if (url.pathname.endsWith("/messages/send")) {
       const mime = Buffer.from(JSON.parse(init.body).raw, "base64url").toString();
       recipients.push(mime.match(/^To: (.*)$/m)[1].trim());
+      deliveredMime.push({ to: recipients.at(-1), body: Buffer.from(mime.split("\r\n\r\n")[1].replace(/\r\n/g, ""), "base64").toString() });
       return Response.json({ id: "sent-" + recipients.length, threadId: "thread" });
     }
     throw new Error("Unexpected Google request: " + url.pathname);
   };
   await sendDueBookingReminders(env, "Asia/Kolkata");
   assert.deepEqual(recipients.sort(), ["guest@example.org", "owner@example.org"]);
+  assert.equal(deliveredMime.find((mail) => mail.to === "guest@example.org").body.includes("Asia/Kolkata"), false);
+  assert.match(deliveredMime.find((mail) => mail.to === "guest@example.org").body, /your own timezone/);
   assert.equal(db.sqlite.prepare("SELECT COUNT(*) AS n FROM booking_notifications WHERE state='sent'").get().n, 2);
 });
 

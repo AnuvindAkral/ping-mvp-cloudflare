@@ -171,7 +171,7 @@ export async function sendDueBookingReminders(env, zone) {
     const label = row.kind === "reminder_24h" ? "tomorrow" : "in about an hour";
     const body = row.recipient_role === "host"
       ? `Your ${row.meeting_kind} meeting with ${row.name} is ${label}.\n\n${when} (${zone})\nGuest: ${row.email}\n\nThe details are in your Google Calendar event.`
-      : `Hi ${row.name},\n\nA reminder that our ${row.meeting_kind} meeting is ${label}.\n\n${when} (${zone})\n\nYour Google Calendar invitation has the meeting details.\n\nSee you soon!`;
+      : `Hi ${row.name},\n\nA reminder that our ${row.meeting_kind} meeting is ${label}. Your Google Calendar invitation shows the time in your own timezone and has the meeting details.\n\nSee you soon!`;
     try {
       await sendMeetingMail(env, recipient, "Reminder: your PING meeting", body);
       await env.DB.prepare("UPDATE booking_notifications SET state = 'sent', sent_at = ? WHERE id = ?")
